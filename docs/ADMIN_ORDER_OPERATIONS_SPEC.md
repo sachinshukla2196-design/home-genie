@@ -28,3 +28,35 @@ No new money action. Status change keeps its endpoint and permission and now rec
 one); for vendor goods it is recorded as `status_set_by_admin` and is not a delivery (owner decision D-04 open). Refunds, COD
 confirmation, UPI confirmation, returns and refund cases keep their own endpoints, permissions, two-person rules and audits.
 An admin cannot create a delivery record to make an order payable: delivery comes only from the vendor fulfilment.
+
+## COD cash: what admins and finance see (Programme 03-C, 2026-11-28)
+- **Confirm cash collected** (admin / super_admin) on a cancelled order: refused ("This order is cancelled, so cash cannot be confirmed
+  for it"), and the attempt is recorded in the audit log (`cod_collection_refused`). If the order is cancelled, or a seller rejects its
+  part, while the admin is confirming, the confirmation is refused with 409 - refresh: the amount to collect may have changed.
+- **Confirming twice** (double click, lost response, retry) changes nothing and answers "already recorded". A mismatch report that
+  arrives after another admin's full confirmation is kept in the audit log (`cod_report_after_collection`).
+- **Resolve a COD hold** (finance, a different person from the reporter): refused with 409 when the order was cancelled
+  (`cod_discrepancy_resolution_refused` in the audit log). The amount checked is what is due now: if a seller did not supply part
+  of the order after the hold was reported, only the reduced amount can be recorded.
+- **A held order that is cancelled** keeps its reported cash outside the app until the owner decides P03C-OD-01; it appears in the
+  finance reconciliation (`cod` domain, `cancelled_order_with_open_cod_discrepancy`). Handle the cash by the finance process.
+- **Seller rejects while a payment / collection lands**: the rejection gets 409; the seller retries and the refund owed for its lines
+  is then recorded as usual.
+
+## Refund status and COD holds (Programme 03-D, 2026-11-28)
+- **"Refunded" status** can be chosen only for an order whose money was returned through the refund flow. On an unpaid order
+  (COD cash not collected or held, online payment not received) it is refused: "Nothing has been paid on this order, so it cannot be
+  marked refunded. Cancel it instead (its stock is returned)." Paid orders still use the Refund action.
+- **Cancelling an order with a held COD collection** is allowed (unchanged, pending owner decision P03C-OD-01); the admin now sees a
+  warning that the reported cash is not recorded as collected and that finance must review it. The reported amount is in the audit log.
+- **A return on a COD order whose cash is not yet confirmed**: inspection, restock and the refund case happen as usual, but finance
+  cannot start the refund until the cash collection is recorded ("This order's payment is not recorded yet…"). Confirm the cash first.
+
+## COD outcomes and reconciliation screen (Programme 03-E, 2026-11-28)
+- **Cancelled order with a held COD collection:** finance (a different person from the reporter) records the actual cash outcome:
+  `POST /api/admin/finance/cod-discrepancies/{id}/close-cancelled` with the cash received (0 if none), evidence type and reference,
+  and a reason. Cash above 0 needs courier / provider evidence; all of it becomes the customer's cancellation refund case.
+- **More cash than is due** (a seller did not supply part, or the courier collected more): resolve the hold with `confirm_excess`;
+  the amount due is recorded as the sale, the excess becomes its own refund case for the customer (two-person confirmation as usual).
+- **Finance → Reconciliation** (`/admin/finance/reconciliation`, super admin / accounts admin): read-only report of every money check,
+  filters, search, detail view and system integrity. Nothing on that screen changes any record.

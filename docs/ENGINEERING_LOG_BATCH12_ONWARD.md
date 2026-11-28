@@ -548,3 +548,91 @@ New suite 47/47; full regression 80 suites **1,728 passed / 0 failed / 0 skipped
 under load, 8/8 when re-run; 20 suites run separately after the first runner ended with the previous session); live 96 passed / 6
 skipped (unchanged); pyflakes no new findings; frontend quality exit 0 (lint 0 errors, tests 15/15, guards ✓, build OK); browser
 4/4 (customer cancels a paid order, desktop + mobile, incl. lost response + retry: exactly one case, full amount, stock restored).
+
+
+# Programme 03-C — COD cash resolution integrity: P03-A03 / P03B-R04 (2026-11-28)
+Branch `programme-03-payments-finance` @ `0d77886`; uncommitted; isolated test MongoDB only. Full detail:
+`HOME_GENIES_PROGRAMME_03C_COD_INTEGRITY_REPORT.md`.
+
+## What was built
+- **P03-A03:** every COD money write (collection `cod_pending → paid`, hold `cod_pending → cod_discrepancy`, resolution
+  `cod_discrepancy → paid`) is conditional on `cod_rules.write_guard`: still in that payment state, not cancelled / refunded, same
+  supplied / not-supplied vendor split as the amount was computed from. A missed write is answered from the current order (already /
+  409 refused + audited / 409 refresh). Reproduced first on the old code: cancelled + paid 204,900 paise with no obligation (two
+  ways), and 204,900 collected where 124,900 was due.
+- **Related races closed with the same pattern:** vendor rejection pinned to the payment state it read; a hold resolved against the
+  amount due now (C-8) with the same commission base rule as a direct collection (review R01 High, R02).
+- **Audit:** refused attempts recorded; exactly one `cod_collected` record (two-phase marker, lease-based recovery after a crash);
+  a late conflicting report recorded. Admin cancellation now records `cancelled_at`.
+- **Reconciliation** `cod` domain (read-only, one ledger aggregation).
+- No COD, refund, cancellation or commission rule changed; no role changed; two owner decisions recorded (P03C-OD-01, -02).
+
+## Existing tests changed
+`test_cod_route_logic.py`: its in-memory fake database was taught the query operators the handlers now use (`$in`, `$nin`, `$ne`,
+`$exists`, `$and`, `$elemMatch`) and an `audit_logs` collection. No assertion changed; 22 / 22 pass.
+
+## Defects found by the verification itself
+- Independent review: R01 (High) stale hold amount; R02 commission base; R03 audit marker gap / mislabel; R05 reconciliation false
+  positive (cancellation time taken from a vendor's partial cancel); R06 unindexed per-order ledger lookups; R07 / R08 legacy and
+  counting issues; R11 discarded conflicting report — all fixed with tests. R04 (held order cancelled / set refunded) → P03C-OD-01 and
+  remaining work; R09 / R10 / R12 / R13 pre-existing, registered.
+- First reconciliation draft: a paid order without evidence skipped later checks; test injections used the wrong ledger key field.
+
+## Final verification
+New suite 48 / 48 (27 of them fail on untouched `0d77886`); COD suites and scripts all pass; full regression 81 suites **1,775 passed /
+1 failed** — the failure is pre-existing flaky `test_concurrent_checkouts_never_oversell_or_go_negative` (3 / 20 on untouched HEAD; suite
+5 / 5 on re-run) → equivalent 1,776 = 1,728 + 48; live 96 passed / 6 skipped; pyflakes no new findings; frontend quality with
+`CI=true` exit 0 (lint 0 errors, 15 / 15, build OK); browser 4 / 4 (desktop + mobile: COD confirm and hold resolution on a cancelled
+order refused, nothing recorded, audited).
+
+
+# Programme 03-D — COD refund-state integrity, open holds, excess cash (2026-11-28)
+Branch `programme-03-payments-finance` @ `0d77886` (= `main`); uncommitted on top of the uncommitted 03-C work. Full detail:
+`HOME_GENIES_PROGRAMME_03D_COD_REFUND_INTEGRITY_REPORT.md`.
+
+## What was built
+- **P03D-01 (= P03C-R04):** `refunded` status only after the money was returned through the refund flow; the refund reservation is
+  also pinned to a money-in payment state at the write. Reproduced first: unpaid COD (due / held) and unpaid online orders → 200.
+- **Open hold + cancellation (P03C-OD-01):** no policy applied; the cancellation now records the reported cash (audit + response) and
+  the admin screens show the warning; recommendation revised to Option C (A has a dead end: no "not collected" resolution exists).
+- **Excess cash (P03C-OD-02):** refused / held / detected; options documented; found that sale scaling would inflate vendor sales
+  if collected > expected were ever recorded.
+- **Independent review fixes:** F1 (High) a refund for a COD return could be started before the cash was recorded → initiate refused
+  until the payment is recorded (a first attempt that deferred the case itself broke 3 existing return tests and was reverted); F2 no new sale for a group returned to origin; F3 refused cash reports keep the amount; F6 the
+  Refund action's cancel pinned to the payment state; F5 / F9 reconciliation corrections.
+- **Reconciliation:** 9 checks added (3 `liabilities`, 6 `cod`, one informational); `liabilities_exceed_money_in` now against what can
+  actually be refunded.
+
+## Existing tests changed
+`test_p03c_cod_integrity::test_r04_…` recorded the pre-existing 200 for `refunded` on a held order; it now expects the refusal and
+seeds the legacy state directly to keep proving detection (stricter). No other test changed.
+
+## Defects found by the verification itself
+- Independent review F1–F9 (see report §9); the first F1 fix broke 3 existing return tests (it changed asserted behaviour) and was
+  replaced by a narrower one; a second in-memory fake needed `$in`; the admin warning pointed to a reconciliation screen that does
+  not exist (message and runbook corrected; P03D-UX-01 registered).
+
+## Final verification
+New suite 31 / 31 (18 fail on the pre-03-D code); full regression 82 suites **1,807 passed / 0 failed / 0 skipped** (= 1,776 + 31);
+live 96 / 6; pyflakes no new findings; frontend quality with `CI=true` exit 0 (lint 0 errors, 15 / 15, guards 14 / 14, build OK);
+browser 4 / 4 (desktop + mobile).
+
+# Programme 03-E + V6 corrections (2026-11-28)
+Branch `programme-03-payments-finance` @ `0d77886` (= `main`); uncommitted on top of 03-C / 03-D. Reports:
+`HOME_GENIES_PROGRAMME_03E_REPORT.md`, `HOME_GENIES_V6_CORRECTIONS_REPORT.md`.
+
+## What was built
+- E1 refund reservations (`refund_holds`, compare-and-set) — no over-promising under concurrency, crash-safe, swept.
+- E2 owner-approved Option C (cancelled COD hold → recorded actual-cash outcome); E3 owner-approved Option A (excess cash owed back,
+  sales on the amount due only, no commission / vendor effect).
+- E4 finance reconciliation screen (read-only); E5 independent programme audit — 2 High + 3 Medium found in the new code, all fixed.
+- V6-01 … V6-06 (upload pipeline, state / city, staff checklist, notification delete, referral card removed, actions menu); independent
+  security review: no Critical / High; M1, L4, L5 fixed.
+
+## Existing tests changed
+Five tests that built over-promised refund cases through `open_refund_case` (now refused by the E1 invariant) seed that case as a
+pre-03-E record instead; assertions unchanged.
+
+## Final verification
+Dedicated 03-E 23 / 23 (17 / 18 fail on pre-03-E code); V6 suites 90; full regression 86 suites **1,919 passed / 1 failed** (unexplained,
+14 / 14 re-runs pass, P03E-FLAKY-02); live 96 / 6; frontend quality `CI=true` exit 0 (67 / 67); browser 12 / 12 desktop + mobile.

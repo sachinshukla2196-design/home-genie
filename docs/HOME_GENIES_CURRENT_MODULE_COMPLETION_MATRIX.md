@@ -51,6 +51,19 @@ carry the new tests. Uncommitted; not deployed; the new withdrawal indexes join 
 claim; repair; reconciliation `liabilities`). **No row changes status:** G1 (cancellation refunds), G18 (refund integrity) and A14 / A15
 (payment paths) carry the new evidence (`test_p03b_liability_integrity`).
 
+**Update 2026-11-28 (Programme 03-C):** P03-A03 fixed (COD collection / hold / resolution refused on cancelled orders at the write;
+stale-amount and vendor-rejection races closed; reconciliation `cod`). **No row changes status:** the COD rows (A17 cash on delivery order,
+G11 COD collection evidence / short-collection review) and C17 (vendor fulfilment steps, incl. reject) carry the new evidence (`test_p03c_cod_integrity`, 48 tests). Open owner
+decisions D-03, P03C-OD-01, P03C-OD-02 keep them where they were.
+
+**Update 2026-11-28 (Programme 03-D):** refund-state integrity (no `refunded` without a refund), return refunds cannot be started before
+COD cash is recorded, no sale for goods returned to origin; evidence `test_p03d_cod_refund_integrity`. **No row changes status**
+(A17, G11, G17 returned-to-origin handling, G1 / G18 refunds carry the evidence; P03C-OD-01 / -02 open).
+
+**Update 2026-11-28 (Programme 03-E + V6):** refund reservations, approved COD Options C / A, reconciliation screen, six V6
+corrections (upload, state / city, staff checklist, notification delete, referral card removed, actions menu). **No row changes
+status** (evidence added: `test_p03e_refund_liability_cod_policy`, `test_v6_*`, browser checks); Programme 03 audit verdict: not complete.
+
 Status changes against Programme 00: D30 (Frontend complete, backend incomplete → Implemented, verification incomplete). Programme 01 rows whose status did not change carry the new evidence and remaining work in their columns.
 
 Open rows by assigned programme: Owner / legal (gates launch): 7, Owner action before deploying Programme 01: 2, P02: 25, P03: 28, P04: 20, P05: 31, P06: 33, P07: 7, P08: 23, Unscheduled (not in P02–P08; owner to prioritise): 8, — (retired by S-7; must stay retired): 1.

@@ -59,7 +59,7 @@ repair only after expiry with a conditional update; even after an expired lease 
 
 ## 4. Repair system
 - `late_payments.repair_late_payments` — keyset sweep (`sweeps.run_sweep`) over orders whose `late_payment_due.lease_until` has passed;
-  per-record isolation, failures recorded in `job_failures` (visible in Finance → system integrity), attempts and last attempt time on the
+  per-record isolation, failures recorded in `job_failures` (visible through the finance-only `system-integrity` API; there is no screen yet), attempts and last attempt time on the
   marker, dry run, time budget; never creates a payment (it acts only on a claim the payment path already wrote). Index
   `orders_late_payment_due` (partial). Runs in the daily maintenance before the completion repair.
 - `returns_routes.ensure_cases_for_flagged_orders` (existing) — now also finishes customer-cancellation obligations (same marker).

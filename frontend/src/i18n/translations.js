@@ -11,7 +11,7 @@ export const translations = {
     "nav.referral": "Share & Sell", "nav.notifications": "Notifications",
     "nav.reports": "Reports", "nav.profile": "Profile", "nav.support": "Support",
     "nav.more": "More", "nav.admin": "Admin", "nav.logout": "Log out",
-    "nav.settings": "Settings", "nav.users": "Users", "nav.audit": "Audit Logs", "nav.adminTeam": "Admin Team",
+    "nav.settings": "Settings", "nav.users": "Users", "nav.audit": "Audit Logs", "nav.adminTeam": "Admin Team", "nav.reconciliation": "Reconciliation",
 
     "cta.getStarted": "Get Started", "cta.login": "Login", "cta.register": "Register",
     "cta.joinGenie": "Join as a HomeGenie", "cta.exploreProducts": "Explore Products",
@@ -756,7 +756,7 @@ export const translations = {
     "nav.referral": "शेयर करें और बेचें", "nav.notifications": "सूचनाएँ",
     "nav.reports": "रिपोर्ट", "nav.profile": "प्रोफ़ाइल", "nav.support": "सहायता",
     "nav.more": "और", "nav.admin": "एडमिन", "nav.logout": "लॉग आउट",
-    "nav.settings": "सेटिंग्स", "nav.users": "उपयोगकर्ता", "nav.audit": "ऑडिट लॉग", "nav.adminTeam": "एडमिन टीम",
+    "nav.settings": "सेटिंग्स", "nav.users": "उपयोगकर्ता", "nav.audit": "ऑडिट लॉग", "nav.adminTeam": "एडमिन टीम", "nav.reconciliation": "मिलान",
 
     "cta.getStarted": "शुरू करें", "cta.login": "लॉगिन", "cta.register": "रजिस्टर",
     "cta.joinGenie": "होम जीनी बनें", "cta.exploreProducts": "उत्पाद देखें",

@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { useI18n } from "@/context/I18nContext";
 import { useAuth } from "@/context/AuthContext";
 import { API, apiError } from "@/lib/api";
+import { postImage, uploadErrorMessage } from "@/lib/imageUpload";
 import { CountUp, listVariants, itemVariants } from "@/components/motion";
 import { AccountSettings } from "@/components/AccountSettings";
 
@@ -37,7 +38,7 @@ function resizeImage(file, max = 400) {
 
 export default function Profile() {
   const { t, lang, setLang } = useI18n();
-  const { user, logout, refresh } = useAuth();
+  const { user, logout, refresh, setUser } = useAuth();
   const navigate = useNavigate();
   const [d, setD] = useState(null);
   useEffect(() => { API.get("/dashboard").then(({ data }) => setD(data)).catch(() => {}); }, []);
@@ -45,27 +46,30 @@ export default function Profile() {
   const [uploading, setUploading] = useState(false);
   const initials = (user?.full_name || "U").split(" ").filter(Boolean).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
 
-  const onPick = () => fileRef.current?.click();
+  const onPick = () => { if (!uploading) fileRef.current?.click(); };
 
   const onPhoto = async (e) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    e.target.value = "";
+    if (!file || uploading) return;
     if (!file.type.startsWith("image/")) { toast.error("Please choose an image file."); return; }
     if (file.size > 10 * 1024 * 1024) { toast.error("Please choose an image under 10MB."); return; }
     setUploading(true);
     try {
-      const blob = await resizeImage(file, 400);
-      const fd = new FormData();
-      fd.append("file", blob, "photo.jpg");
-      const { data } = await API.post("/uploads/profile-photo", fd);
-      await API.put("/auth/profile/photo", { photo: data.url });
-      await refresh();
+      let blob;
+      try { blob = await resizeImage(file, 400); }
+      catch { toast.error("This image could not be read. Please choose a JPG, PNG or WebP photo."); return; }
+      // V6-01: the server stores the photo AND saves it on the profile in one request, then answers the updated account
+      const data = await postImage("/uploads/profile-photo", blob, { filename: "photo.jpg" });
+      if (data.persisted && data.user) setUser(data.user);
+      else { await API.put("/auth/profile/photo", { photo: data.url }); await refresh(); }   // an older API that only stores the file
       toast.success("Profile photo updated");
-    } catch (err) { toast.error(apiError(err)); }
-    finally { setUploading(false); e.target.value = ""; }
+    } catch (err) { toast.error(uploadErrorMessage(err)); }
+    finally { setUploading(false); }
   };
 
   const removePhoto = async () => {
+    if (uploading) return;
     setUploading(true);
     try { await API.put("/auth/profile/photo", { photo: "" }); await refresh(); toast.success("Photo removed"); }
     catch (err) { toast.error(apiError(err)); }
@@ -94,16 +98,16 @@ export default function Profile() {
           <motion.span aria-hidden className="absolute -inset-[5px] rounded-full"
             style={{ background: "conic-gradient(from 0deg, #FACC15, #F59E0B, #FDE68A, #FACC15)" }}
             animate={{ rotate: 360 }} transition={{ duration: 10, ease: "linear", repeat: Infinity }} />
-          <button onClick={onPick} className="group relative block h-28 w-28 overflow-hidden rounded-full border-4 border-white dark:border-hg-bg2" data-testid="profile-photo-btn" title="Change photo">
+          <button onClick={onPick} disabled={uploading} aria-busy={uploading} className="group relative block h-28 w-28 overflow-hidden rounded-full border-4 border-white disabled:cursor-wait dark:border-hg-bg2" data-testid="profile-photo-btn" title="Change photo">
             {user?.photo
               ? <img src={user.photo} alt="" className="h-full w-full object-cover" />
               : <span className="flex h-full w-full items-center justify-center bg-[#FBF1DA] font-display text-4xl font-semibold text-ink dark:bg-hg-deep">{initials}</span>}
-            <span className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 transition-opacity group-hover:opacity-100">
+            <span className={`absolute inset-0 flex items-center justify-center bg-black/50 transition-opacity group-hover:opacity-100 ${uploading ? "opacity-100" : "opacity-0"}`}>
               {uploading ? <Loader2 size={22} className="animate-spin text-white" /> : <Camera size={22} className="text-white" />}
             </span>
           </button>
           <span className="absolute bottom-0.5 right-0.5 flex h-8 w-8 items-center justify-center rounded-full bg-hg-violet text-white shadow-lg ring-2 ring-white dark:ring-hg-bg2"><Camera size={15} /></span>
-          <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={onPhoto} data-testid="profile-photo-input" />
+          <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={onPhoto} disabled={uploading} data-testid="profile-photo-input" />
         </motion.div>
         <div className="relative mt-4 font-display text-2xl font-semibold text-ink">{user?.full_name}</div>
         <span className="relative mt-1.5 inline-block rounded-full bg-brand-50 px-3 py-0.5 text-sm font-semibold text-forest" data-testid="profile-distributor-id">{user?.distributor_id}</span>
@@ -111,8 +115,8 @@ export default function Profile() {
         {user?.mobile && <div className="text-muted2">{user.mobile}</div>}
         {(user?.city || user?.state) && <div className="mt-1 inline-flex items-center gap-1 text-sm text-muted2"><MapPin size={14} /> {[user?.city, user?.state].filter(Boolean).join(", ")}</div>}
         <div className="mt-2 flex items-center justify-center gap-3">
-          <button onClick={onPick} className="text-xs font-medium text-brand hover:underline" data-testid="change-photo-link">{user?.photo ? "Change photo" : "Add photo"}</button>
-          {user?.photo && <button onClick={removePhoto} className="inline-flex items-center gap-1 text-xs font-medium text-danger hover:underline" data-testid="remove-photo-link"><Trash2 size={12} /> Remove</button>}
+          <button onClick={onPick} disabled={uploading} className="text-xs font-medium text-brand hover:underline disabled:opacity-50" data-testid="change-photo-link">{uploading ? "Uploading…" : user?.photo ? "Change photo" : "Add photo"}</button>
+          {user?.photo && <button onClick={removePhoto} disabled={uploading} className="inline-flex items-center gap-1 text-xs font-medium text-danger hover:underline disabled:opacity-50" data-testid="remove-photo-link"><Trash2 size={12} /> Remove</button>}
         </div>
 
         <div className="relative mt-6 grid grid-cols-3 divide-x divide-brand-50 border-t border-brand-50 pt-5">

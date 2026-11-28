@@ -570,6 +570,9 @@ async def me(user: dict = Depends(get_current_user)):
     return out
 
 
+PHOTO_DATA_URL_MAX = 700_000          # ~500 KB image; the upload path resizes profile photos far below this
+
+
 class PhotoBody(BaseModel):
     photo: str = ""
 
@@ -577,9 +580,12 @@ class PhotoBody(BaseModel):
 @router.put("/profile/photo")
 async def update_photo(body: PhotoBody, request: Request, user: dict = Depends(get_current_user)):
     photo = (body.photo or "").strip()
-    if photo and not (photo.startswith("data:image/") or photo.startswith("http")):
+    # V6 review M1: still a data: image or a web link (existing, tested behaviour), but https only (an http image is blocked as mixed
+    # content on the site anyway) and a data URL of at most PHOTO_DATA_URL_MAX characters (uploads go through /uploads/profile-photo,
+    # which resizes; a multi-megabyte inline photo only bloats every user read)
+    if photo and not (photo.startswith(("data:image/png;", "data:image/jpeg;", "data:image/webp;")) or photo.startswith("https://")):
         raise HTTPException(status_code=400, detail="Invalid image format.")
-    if len(photo) > 4_000_000:
+    if len(photo) > (PHOTO_DATA_URL_MAX if photo.startswith("data:") else 2048):
         raise HTTPException(status_code=400, detail="Image too large. Please choose a smaller photo.")
     await db.users.update_one({"id": user["id"]}, {"$set": {"photo": photo, "updated_at": now_iso()}})
     await log_audit(user, "profile_photo_updated", "user", user["id"], request=request)

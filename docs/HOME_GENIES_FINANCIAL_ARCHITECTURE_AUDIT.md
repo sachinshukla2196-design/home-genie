@@ -279,3 +279,38 @@ Detail: `HOME_GENIES_PROGRAMME_03B_FINANCIAL_LIABILITY_INTEGRITY_REPORT.md`. Unc
 | P03-A01 — customer cancellation of a paid order committed without a durable obligation; a payment landing between read and claim could also produce paid + cancelled + unrecorded (customer and admin cancel) | **Resolved.** `refund_due_cancel` in the cancellation claim; claims pinned to the payment state read; idempotent settle (restock → reversal → one `cancel:` case → marker cleared), finished by the existing obligation sweep after any crash. |
 | P03-A02 — payment claimed on a cancelled order; a crash before the late-payment decision lost the obligation and completion cleared its marker | **Resolved.** `late_payment_due` (with lease) in the paid claim on every payment path; unchanged decision under the lease; `repair_late_payments` in the daily maintenance; completion waits while a decision is pending. |
 | No check for duplicated / orphaned liabilities or revenue on refund-owed orders | **Added** — reconciliation `liabilities` domain. |
+
+## Programme 03-C resolution (2026-11-28) — P03-A03 (COD cash resolution)
+Detail: `HOME_GENIES_PROGRAMME_03C_COD_INTEGRITY_REPORT.md`. Uncommitted; local only.
+
+| Finding | Status |
+|---|---|
+| P03-A03 — the COD collection claim and the hold resolution did not exclude cancelled orders; the collection checked cancellation only on a stale read; a held order cancelled by an admin could then be resolved as paid (cancelled + paid, no refund obligation) | **Resolved.** `cod_rules.write_guard` on every COD money write (collection, hold, resolution): still in the payment state decided for, not cancelled / refunded, same supplied / not-supplied vendor split; a write that misses is decided from the order as it is then; refused attempts audited. |
+| Stale amount: a vendor rejection landing between the collection's read and write let the larger, stale amount be collected with nothing owed back | **Resolved** — the vendor split is pinned at the write (409, refresh). |
+| Vendor rejection decided on a stale payment state (refund owed decided for an unpaid order that a collection had just paid) | **Resolved** — the rejection write is pinned to the payment state read (same pattern as P03-B's cancellations). |
+| Hold resolved against the amount computed when it was reported (review P03C-R01, High) and without the commission base rule (R02) | **Resolved** — the amount due now (C-8) and the same commission base rule as a direct collection. |
+| Cash reported on a cancelled held order; excess cash after a rejection during a hold | **Owner decisions P03C-OD-01 / -02**; refused in code, surfaced by reconciliation. |
+| No COD-specific reconciliation | **Added** — reconciliation `cod` domain (read-only). |
+
+## Programme 03-D resolution (2026-11-28) — COD refund state, open holds, excess cash
+Detail: `HOME_GENIES_PROGRAMME_03D_COD_REFUND_INTEGRITY_REPORT.md`. Uncommitted; local only.
+
+| Finding | Status |
+|---|---|
+| P03D-01 (= P03C-R04) — an unpaid order (COD cash due / held, online pending) could be marked `refunded` | **Resolved** — only after the money was returned through the refund flow; refund reservation also pinned to a money-in state at the write. |
+| A refund for a return on a COD order could be started before the cash was recorded (review F1, High) | **Resolved** — the obligation is still recorded; starting the refund waits until the order's payment is recorded. |
+| A group returned to origin got a vendor sale when the rest of a COD order was collected (F2) | **Resolved** — no new sale for goods not supplied. |
+| Cash reported on a cancelled order left no amount on record (F3) | **Resolved** — kept in the refusal audit and reconciled. |
+| The refund action's cancellation was not pinned to the payment state (F6) | **Resolved** — 409 on a concurrent change. |
+| Open hold + cancellation; excess cash | **Owner decisions P03C-OD-01 (recommendation revised to C) / P03C-OD-02 (recommendation a)**; refused in code, surfaced. |
+
+## Programme 03-E resolution (2026-11-28) — refund reservations, approved COD policies
+Detail: `HOME_GENIES_PROGRAMME_03E_REPORT.md`. Uncommitted; local only.
+
+| Finding | Status |
+|---|---|
+| Concurrent refund openers could over-promise (P03D-F5) | **Resolved** — `refunded + Σ reservations + new ≤ refundable` in one conditional update on the order; booking converts a reservation atomically |
+| Cash on a cancelled held order (P03C-OD-01) | **Resolved — owner-approved Option C**: finance records the actual cash outcome (0 or verified X; X owed back) |
+| Excess COD cash (P03C-OD-02) | **Resolved — owner-approved Option A**: verified cash recorded; sales on the amount due only; excess owed back as its own case; no commission / vendor effect |
+| E5 programme audit: vendor shares on excess refunds, sales on cancelled orders (High, new code) | **Resolved** before completion |
+| Programme 03 completion | **Not complete** — see the 03-E report §5 / §8 |

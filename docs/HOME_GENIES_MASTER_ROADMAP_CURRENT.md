@@ -14,9 +14,9 @@ defects, verification gaps). Historical evidence: all Programme 00 documents, `P
 | # | Programme | State | Open matrix items | Gate to start |
 |---|---|---|---|---|
 | 00 | Master architecture and completion audit | complete (documentation) | — | — |
-| 01 | Money and data integrity (B-001…B-006, B-008, B-009) | **engineering complete; uncommitted; not deployed**; production index migration pending (P1-01) | 2 owner actions (E15, O21) | — |
+| 01 | Money and data integrity (B-001…B-006, B-008, B-009) | **engineering complete; committed (`383e811`, on `main`); not deployed**; production index migration pending (P1-01) | 2 owner actions (E15, O21) | — |
 | 02 | Security hardening and identity protection | **in progress**: W8, W6, W5, W4 done and W7 engineering done (2026-11-24; uncommitted; P1-08 presentation open); W1 CSP / frame protection done (2FA waits for P0-06), W2 / W3 (decisions) remain; see readiness document | 25 | Programme 01 committed; P1-01 executed before any Programme 01 deployment; decisions per workstream |
-| 03 | Payments and finance governance | **in progress** (2026-11-27, by owner directive): DEF-05, B-022, B-023 and the reconciliation report done locally; uncommitted; not deployed. Remaining items need owner decisions or external integrations (see the Programme 03 report §K) | 28 | P02 identity / masking done; P0-01, P0-02, P0-03, P0-04, D-02, D-03, P1-02…P1-05 |
+| 03 | Payments and finance governance | **in progress — audit pending** (2026-11-28): first package + 03-B committed on `main` (`bf412c0`, `041db6d`); 03-C, 03-D, 03-E engineering done locally (uncommitted); programme-level completion audit run in 03-E (see the master completion register below); not deployed | 28 | P02 identity / masking done; P0-01, P0-02, P0-03, P0-04, D-02, D-03, P1-02…P1-05 |
 | 04 | Customer service and notifications | not started | 20 | P03 refund execution (for refund messages); P0-08; L-01 |
 | 05 | Operations and observability | not started (parts may run in parallel with 03 / 04) | 31 | P0-09 hosting choices; staging environment |
 | 06 | Vendor completeness | not started | 33 | D-04, D-15, D-16, D-17, D-19, P1-06 |
@@ -61,6 +61,40 @@ now also creates the withdrawal indexes. In-process regression is now 79 suites.
 order) and P03-A02 (late payment on a cancelled order) now record the refund obligation in the same database update as the
 transition, with repair sweeps and a reconciliation `liabilities` domain (`HOME_GENIES_PROGRAMME_03B_FINANCIAL_LIABILITY_INTEGRITY_REPORT.md`).
 One owner decision added (P03B-OD-01, the existing revival rule). Uncommitted; P1-01 remains the production gate.
+
+**Update 2026-11-28 (Programme 03-C):** P03-A03 fixed locally — a cancelled order can no longer be resolved as a COD collection
+(collection, hold or hold resolution); every COD money write is conditional on the order's state at the write (payment state, not
+cancelled, same vendor split), a vendor rejection is pinned to the payment state it read, a hold is resolved against the amount due
+now, and reconciliation gains a read-only `cod` domain (`HOME_GENIES_PROGRAMME_03C_COD_INTEGRITY_REPORT.md`). Two owner decisions
+added (P03C-OD-01 cash reported on a cancelled held order; P03C-OD-02 excess cash after a rejection during a hold). Uncommitted; P1-01
+remains the production gate.
+
+**Update 2026-11-28 (Programme 03-D):** P03C-R04 fixed (an unpaid order can no longer be marked refunded); review fixes for a
+return refund that could be started before COD cash was recorded (High), a sale for goods returned to origin, untraced cash reported on cancelled
+orders and an unpinned cancellation in the Refund action; 9 reconciliation checks added; P03C-OD-01 / -02 analysed with options
+(`HOME_GENIES_PROGRAMME_03D_COD_REFUND_INTEGRITY_REPORT.md`; recommendation for OD-01 revised to C). Uncommitted; P1-01 remains the gate.
+
+**Update 2026-11-28 (Programme 03-E + V6):** E1 refund reservations, approved COD Options C / A, reconciliation screen, programme-wide
+audit (verdict: Programme 03 not complete — next batch P03-F close-out), six V6 corrections. Master completion register: §1a.
+Uncommitted; P1-01 remains the gate.
+
+## 1a. Master completion register — Programme 00 to 08 (maintained from Programme 03-E, 2026-11-28)
+Status vocabulary: Not started · Planned · In progress · Engineering complete · Audit pending · Decision blocked · Testing incomplete ·
+Deployment blocked · Complete. A programme is **Complete** only with implementation evidence, tests, an independent audit, documentation,
+no unresolved Critical / High issue (unless formally accepted), every needed owner decision, and an explicit deployment-readiness
+assessment. Nothing below is deployed. Hard deployment gate for everything: **P1-01** (verified backup + production index migration).
+
+| Prog. | Status | Scope | Completed batches (evidence) | Remaining batches | Dependencies | Blockers | Owner decisions | Security risks | Testing | Docs | Deployment gate | Next action |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 00 | **Complete** (documentation) | master architecture + completion audit | P00 audit, matrix, registers | — | — | — | — | — | n/a | complete | n/a | none (reference only) |
+| 01 | **Deployment blocked** (engineering complete, committed) | money & data integrity B-001…B-009 | Programme 01 (committed `383e811`; suites in regression) | P1-01 runbook execution (owner) | — | P1-01 | P1-01 (owner action) | indexes missing in production ⇒ money writes refused (fail closed) | in full regression | complete (`PROGRAMME_01_*`, runbook) | P1-01 | owner runs the P1-01 runbook |
+| 02 | **Decision blocked** (in progress) | security & identity: auth, sessions, 2FA, recovery, OAuth, KYC encryption / key custody, retention, roles, ownership, headers, FE/BE permission consistency | W4, W5, W6, W7 (engineering), W8, W1 CSP (committed in `383e811`) | W1 admin 2FA (P0-06), W2 KYC encryption (A-01, P0-05), W3 OAuth / identity (P0-07), W7 presentation (P1-08), D-16 field / role rules | P01 | owner decisions | P0-05, P0-06, P0-07, A-01, P1-08, D-06, D-16, W6-01 | KYC data unencrypted (A-01), no admin 2FA, broad finance read access (D-16) | in full regression | readiness document current | P1-01 | owner answers P0-06 / A-01 / P0-05 first |
+| 03 | **Audit pending → Testing / decision follow-up** (in progress) | payments, withdrawals, settlements, reconciliation, liabilities, COD, refunds, finance governance | first package + 03-B (committed); 03-C, 03-D, 03-E (local, uncommitted; reports `HOME_GENIES_PROGRAMME_03*_REPORT.md`) | 03-F (see the 03-E report §K: findings left by the E5 programme audit) | P02 masking (done), P1-01 | P1-01; launch decisions | D-02, D-03, P0-01…P0-04, P1-02…P1-05, P03-OD-01…05, P03B-OD-01 (OD-01 / -02 of 03-C approved & implemented) | single-person COD confirm (D-03); manual refund booking (no provider refunds, DEF-11) | dedicated suites + full regression green (counts in the 03-E report) | reports + registers current | P1-01; commit of 03-C…03-E | commit 03-C…03-E (owner), then 03-F |
+| 04 | **Not started** (V6-04 notification deletion fixed in 03-E as a correction only) | notifications lifecycle, delivery, read / unread, deletion / retention, preferences, authorisation, support tickets, escalation, communications, audit, retries | — | P04 audit + build | P03 refund execution; P0-08; L-01 | decisions | P0-08, L-01, P0-05 | notification ownership (V6-04 tested), PII in messages | — | plan only | P1-01 | P04 audit batch after 03-F |
+| 05 | **Not started** | health, readiness, logging, monitoring, alerts, jobs, recovery workers, dashboards, runbooks, backup / restore, incidents, performance | — (P03 added reconciliation UI and system-integrity API used by ops) | P05 audit + build | hosting choices P0-09; staging | decisions | P0-09 | no alerting on failed repair jobs | — | runbook P1-01 only | P1-01 | can start in parallel after 03-F |
+| 06 | **Not started** (V6-02 state / city, V6-03 staff permission checklist fixed in 03-E as corrections only) | vendor lifecycle end to end | — | P06 audit + build | D-04, D-15, D-16, D-17, D-19, P1-06 | decisions | as listed | staff permission escalation (V6-03 enforced server-side) | — | vendor audits exist | P1-01 | P06 audit after P04 |
+| 07 | **Not started** | tax, invoices, credit / debit notes, refund documents, exports | — | P07 audit (qualified tax adviser) + build | D-09, D-15, L-02; P06 HSN data | tax adviser | D-09, D-15, L-02 | — | — | — | P1-01 | questions to a tax adviser |
+| 08 | **Planned** (design complete, not built) | Marketing Studio (full scope §4) | design | build MVP → phases | OD-M1, OD-M3, OD-M6, OD-M8; P04 consent store | decisions | OD-M1…M8 | consent, abuse, promotional liability | — | design doc | P1-01 | owner answers OD-M MVP set |
 
 ## 2. Overall progress (from the current matrix, 303 rows)
 | Measure | Value |

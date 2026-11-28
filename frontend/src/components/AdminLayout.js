@@ -3,12 +3,13 @@ import { Link, useLocation, Outlet } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
   LayoutDashboard, Users, Package, ShoppingCart, Banknote,
-  FileBarChart, Settings, ScrollText, LogOut, ShieldCheck, Store, Handshake, Award, UserCheck, Inbox, UserCog, Briefcase, PackageCheck, Megaphone,
+  FileBarChart, Settings, ScrollText, LogOut, ShieldCheck, Store, Handshake, Award, UserCheck, Inbox, UserCog, Briefcase, PackageCheck, Megaphone, Scale,
 } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { useI18n } from "@/context/I18nContext";
 import { useAuth } from "@/context/AuthContext";
+import { ROLE_SETS } from "@/lib/roles";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 
 const NAV = [
@@ -18,6 +19,7 @@ const NAV = [
   { to: "/admin/orders", icon: ShoppingCart, key: "nav.orders" },
   { to: "/admin/activations", icon: UserCheck, key: "nav.activations", roles: ["admin", "super_admin"] },   // the server enforces this too
   { to: "/admin/withdrawals", icon: Banknote, key: "nav.withdrawals" },
+  { to: "/admin/finance/reconciliation", icon: Scale, key: "nav.reconciliation", roles: ROLE_SETS.finance },   // the server enforces this too
   { to: "/admin/kyc", icon: ShieldCheck, key: "nav.kyc" },
   { to: "/admin/operations", icon: Briefcase, key: "nav.operations" },
   { to: "/admin/catalogue", icon: PackageCheck, key: "nav.catalogue" },

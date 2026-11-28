@@ -622,6 +622,17 @@ def test_recon_detects_missing_liability(c):
         and hit["amount_paise"] == o["total_paise"]
 
 
+def _legacy_case(o, kind, amount, key):
+    """A refund case exactly as `open_refund_case` wrote it BEFORE Programme 03-E (no reservation on the order). The current
+    code refuses to over-promise when opening a case, so over-promised data can only be a legacy record; these tests keep
+    proving that the booking cap / reconciliation still catch it."""
+    now = now_iso()
+    return {"id": new_id(), "number": "RFD-LEGACY-" + new_id()[:6], "source_key": key, "order_id": o["id"],
+            "order_number": o.get("order_number"), "user_id": o["user_id"], "kind": kind, "amount_paise": amount, "currency": "INR",
+            "status": "awaiting_review", "reason": "legacy record", "return_case_id": None, "vendor_id": None, "method": "",
+            "reference": "", "events": [{"status": "awaiting_review", "at": now, "by": "system", "note": "legacy record"}],
+            "created_at": now, "updated_at": now}
+
 def test_recon_detects_duplicate_liability(c):
     o, _, _ = _cancelled_unpaid(c)
     o2, pid, _ = _paid_order(c)
@@ -631,8 +642,8 @@ def test_recon_detects_duplicate_liability(c):
     cancelled_o2 = _get(c, o2["id"])
 
     def mutate():
-        extra["case"] = _run(c, lambda: returns_routes.open_refund_case(cancelled_o2, "late_payment", o2["total_paise"], "dup",
-                                                                         f"late:{o2['id']}"))[0]
+        extra["case"] = _legacy_case(cancelled_o2, "late_payment", o2["total_paise"], f"late:{o2['id']}")   # pre-03-E record
+        _run(c, lambda: db.refund_cases.insert_one(dict(extra["case"])))
 
     def undo():
         _run(c, lambda: db.refund_cases.delete_one({"id": extra["case"]["id"]}))
@@ -669,7 +680,8 @@ def test_recon_detects_liabilities_exceeding_money_in(c):
     extra = {}
 
     def mutate():
-        extra["case"] = _run(c, lambda: returns_routes.open_refund_case(o, "return", o["total_paise"] + 500, "too much", f"ret:{o['id']}"))[0]
+        extra["case"] = _legacy_case(o, "return", o["total_paise"] + 500, f"ret:{o['id']}")              # pre-03-E record
+        _run(c, lambda: db.refund_cases.insert_one(dict(extra["case"])))
 
     def undo():
         _run(c, lambda: db.refund_cases.delete_one({"id": extra["case"]["id"]}))

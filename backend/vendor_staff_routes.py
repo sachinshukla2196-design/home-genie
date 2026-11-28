@@ -13,8 +13,8 @@ from pymongo.errors import DuplicateKeyError
 
 from core import db, get_current_user, hash_password, new_id, now_iso, next_sequence, log_audit, create_notification, rate_limit, client_ip
 from vendor_routes import _mask
-from vendor_staff import (PERMISSIONS, PERMISSION_INFO, PRESET_INFO, PRESETS, VENDOR_STAFF_ROLE, effective_permissions, validate_role,
-                          new_invite_token, hash_token)
+from vendor_staff import (PERMISSIONS, PERMISSION_INFO, PRESET_INFO, PRESETS, VENDOR_STAFF_ROLE, MAX_ADJUSTMENTS, effective_permissions,
+                          access_breakdown, grantable_permissions, resolve_access, new_invite_token, hash_token)
 from vendor_lifecycle import VENDOR_ACCOUNT_STATUS
 
 router = APIRouter(prefix="/api", tags=["vendor"])
@@ -53,7 +53,9 @@ def _view(m: dict, user: Optional[dict]) -> dict:
     return {"id": m["id"], "name": name, "mobile": _mask((user or {}).get("mobile") or m.get("mobile")), "role": m["role"],
             "permissions": m.get("permissions", []), "status": m["status"], "invited_at": m.get("invited_at"),
             "accepted_at": m.get("accepted_at"), "invite_expires_at": m.get("invite_expires_at") if m["status"] == "invited" else None,
-            "updated_at": m.get("updated_at")}
+            "updated_at": m.get("updated_at"),
+            # V6-03: role defaults vs. what was added / removed for this person, derived from the enforced permissions
+            **access_breakdown(m["role"], m.get("permissions"))}
 
 
 @router.get("/vendor/staff")
@@ -64,14 +66,17 @@ async def list_staff(owner: dict = Depends(require_owner_account)):
     return {"staff": [_view(r, people.get(r.get("user_id"))) for r in rows], "presets": PRESETS, "permissions": PERMISSIONS,
             # Batch 12, Phase 5: what the role builder explains to the owner
             "permission_info": PERMISSION_INFO, "preset_info": PRESET_INFO,
-            "preset_effective": {k: sorted(p for p in effective_permissions(v) if p in PERMISSION_INFO) for k, v in PRESETS.items()}}
+            "preset_effective": {k: sorted(p for p in effective_permissions(v) if p in PERMISSION_INFO) for k, v in PRESETS.items()},
+            "grantable": sorted(grantable_permissions(owner)), "adjustments_supported": True}
 
 
 class InviteIn(BaseModel):
     mobile: str
     full_name: str = Field(min_length=2, max_length=80)
     role: str
-    permissions: List[str] = []
+    permissions: List[str] = []                # custom role only
+    extra_permissions: List[str] = Field(default=[], max_length=MAX_ADJUSTMENTS)      # V6-03: added to a ready-made role
+    removed_permissions: List[str] = Field(default=[], max_length=MAX_ADJUSTMENTS)    # V6-03: taken away from its defaults
 
 
 @router.post("/vendor/staff/invitations")
@@ -87,14 +92,16 @@ async def invite_staff(body: InviteIn, request: Request, owner: dict = Depends(r
     vid = owner["_vendor"]["id"]
     if await db.vendor_members.find_one({"vendor_id": vid, "mobile": mobile, "status": {"$in": ["invited", "active", "suspended"]}}):
         raise HTTPException(status_code=409, detail="This number is already on your team or has a pending invitation.")
-    perms = validate_role(body.role, body.permissions)
+    access = resolve_access(body.role, body.permissions, body.extra_permissions, body.removed_permissions, granter=owner)
+    perms = access["permissions"]
     token, token_hash, expires = new_invite_token()
     now = now_iso()
     m = {"id": new_id(), "vendor_id": vid, "user_id": None, "mobile": mobile, "full_name": body.full_name.strip(), "role": body.role,
-         "permissions": perms, "status": "invited", "token_hash": token_hash, "invite_expires_at": expires.isoformat(),
+         "permissions": perms, "extra_permissions": access["extra_permissions"], "removed_permissions": access["removed_permissions"],
+         "status": "invited", "token_hash": token_hash, "invite_expires_at": expires.isoformat(),
          "invited_by": owner["id"], "invited_at": now, "accepted_at": None, "created_at": now, "updated_at": now}
     await db.vendor_members.insert_one(dict(m))
-    await log_audit(owner, "vendor_staff_invited", "vendor_member", m["id"], new_value={"role": body.role, "permissions": perms}, request=request)
+    await log_audit(owner, "vendor_staff_invited", "vendor_member", m["id"], new_value={"role": body.role, **access}, request=request)
     return {"id": m["id"], "token": token, "expires_at": m["invite_expires_at"]}
 
 
@@ -109,17 +116,25 @@ async def resend_invite(mid: str, request: Request, owner: dict = Depends(requir
 
 class RoleIn(BaseModel):
     role: str
-    permissions: List[str] = []
+    permissions: List[str] = []                # custom role only
+    extra_permissions: List[str] = Field(default=[], max_length=MAX_ADJUSTMENTS)      # V6-03
+    removed_permissions: List[str] = Field(default=[], max_length=MAX_ADJUSTMENTS)    # V6-03
 
 
 @router.put("/vendor/staff/{mid}")
 async def change_role(mid: str, body: RoleIn, request: Request, owner: dict = Depends(require_owner_account)):
+    """Sets the member's whole access: role plus any adjustments (a request without adjustments resets them to the role's
+    defaults). The resolved set is validated here and is what every later request of that member is checked against."""
     m = await _member_of_owner(owner, mid, ("invited", "active", "suspended"))
-    perms = validate_role(body.role, body.permissions)
-    await _claim(mid, ("invited", "active", "suspended"), {"role": body.role, "permissions": perms})
+    if m.get("user_id") and m["user_id"] == owner["id"]:
+        raise HTTPException(status_code=403, detail="You cannot change your own access.")
+    access = resolve_access(body.role, body.permissions, body.extra_permissions, body.removed_permissions, granter=owner)
+    await _claim(mid, ("invited", "active", "suspended"), {"role": body.role, **access})
     await log_audit(owner, "vendor_staff_role_changed", "vendor_member", mid,
-                    old_value={"role": m["role"], "permissions": m.get("permissions", [])}, new_value={"role": body.role, "permissions": perms}, request=request)
-    return {"ok": True, "role": body.role, "permissions": perms}
+                    old_value={"role": m["role"], "permissions": m.get("permissions", []), "extra_permissions": m.get("extra_permissions", []),
+                               "removed_permissions": m.get("removed_permissions", [])},
+                    new_value={"role": body.role, **access}, request=request)
+    return {"ok": True, "role": body.role, **access, **access_breakdown(body.role, access["permissions"])}
 
 
 async def _notify_member(m: dict, title: str, text: str) -> None:

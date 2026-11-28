@@ -44,6 +44,23 @@ def _open(w, o, amount, key=None, vendor_id=None, kind="goodwill"):
     return case
 
 
+def _legacy_case(o, kind, amount, key):
+    """A refund case exactly as `open_refund_case` wrote it BEFORE Programme 03-E (no reservation on the order). The current
+    code refuses to over-promise when opening a case, so over-promised data can only be a legacy record; these tests keep
+    proving that the booking cap / reconciliation still catch it."""
+    now = now_iso()
+    return {"id": new_id(), "number": "RFD-LEGACY-" + new_id()[:6], "source_key": key, "order_id": o["id"],
+            "order_number": o.get("order_number"), "user_id": o["user_id"], "kind": kind, "amount_paise": amount, "currency": "INR",
+            "status": "awaiting_review", "reason": "legacy record", "return_case_id": None, "vendor_id": None, "method": "",
+            "reference": "", "events": [{"status": "awaiting_review", "at": now, "by": "system", "note": "legacy record"}],
+            "created_at": now, "updated_at": now}
+
+
+def _legacy_open(w, o, amount, kind="goodwill"):
+    case = _legacy_case(o, kind, amount, kind + ":legacy:" + new_id())
+    w.run(lambda: db.refund_cases.insert_one(dict(case)))
+    return case
+
 # ================================================================ the valid path
 def test_valid_booking_confirms_with_the_booked_amount_and_full_audit(w):
     o = w.paid_order([(w.product("va", 1000), 2)])
@@ -79,7 +96,7 @@ def test_initiated_but_not_confirmed_moves_no_money_and_holds_payouts(w):
 def test_booking_more_than_is_still_refundable_is_rejected_and_the_case_stays_open(w):
     o = w.paid_order([(w.product("va", 1000), 2)])                     # 2,000
     x = _open(w, o, 150000)
-    y = _open(w, o, 100000)
+    y = _legacy_open(w, o, 100000)                                     # over-promised: only possible as a pre-03-E record
     assert w.act("adm", x["id"], "initiate").status_code == 200        # both initiated while 2,000 was refundable
     assert w.act("adm", y["id"], "initiate").status_code == 200
     assert w.confirm("fin2", y["id"], "UTR-RI-Y-" + o["id"][:6]).status_code == 200      # 1,000 refunded
@@ -140,7 +157,7 @@ def test_zero_value_case_can_never_be_confirmed(w):
 def test_nothing_left_to_refund_is_rejected(w):
     o = w.paid_order([(w.product("va", 500), 1)])
     full = _open(w, o, o["total_paise"])
-    extra = _open(w, o, 1000)
+    extra = _legacy_open(w, o, 1000)                                   # over-promised: only possible as a pre-03-E record
     assert w.act("adm", full["id"], "initiate").status_code == 200
     assert w.act("adm", extra["id"], "initiate").status_code == 200
     assert w.confirm("fin2", full["id"], "UTR-RI-FULL-" + o["id"][:6]).status_code == 200

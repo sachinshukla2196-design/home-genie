@@ -51,12 +51,12 @@ GitHub → Actions → "Deploy frontend to Vercel" → Run workflow (or `vercel 
 
 ## 5. Verify (≤ 15 min)
 - [ ] `GET https://<api>/api/health` → `{"status":"ok"}`.
-- [ ] Finance user → Finance → System integrity (`/api/admin/finance/system-integrity`): every money area ready.
+- [ ] As a finance user, call `GET /api/admin/finance/system-integrity` (API only; there is no screen for it yet): every money area ready.
 - [ ] Place one small real order end to end with a staff card / UPI (owner's choice), see it marked paid, then cancel it from the
-      customer's order page: the order shows cancelled and one refund case appears in Finance → Refunds (`awaiting_review`).
+      customer's order page: the order shows cancelled and one refund case appears in Admin → Operations → Refunds (`awaiting_review`).
       Process that refund through the normal two-person flow.
 - [ ] `python scripts/financial_reconciliation_report.py` → compare with `pre_recon.json`: no new attention items
-      (`liabilities` domain is new in this release — anything it reports is a pre-existing record to review, not a deploy fault).
+      (`liabilities` and `cod` domains are new in this release — anything it reports is a pre-existing record to review, not a deploy fault).
 - [ ] Vercel → API logs: no `money write refused` lines after the first minute.
 
 ## 6. Roll back
@@ -65,5 +65,13 @@ GitHub → Actions → "Deploy frontend to Vercel" → Run workflow (or `vercel 
 - Data: restore the step-0 backup only if a data problem is proven; it discards orders placed since.
 
 ## Still open at release (not fixed by deploying)
+- If COD is offered: owner decisions P03C-OD-01 (cash reported on a cancelled held order) and P03C-OD-02 (excess COD cash) are open;
+  the app refuses both safely and lists each case in the financial reconciliation report (`GET /api/admin/finance/reconciliation` or `backend/scripts/financial_reconciliation_report.py`; domains `cod`, `liabilities`). Review those lists daily.
+- Programmes 03-C / 03-D / 03-E add no index and no migration; their reconciliation checks run on the existing endpoint, the script and
+  the new Finance → Reconciliation screen. 03-E adds order fields (`refund_holds`, `cod_excess_paise`) written by the app; older cases
+  without reservations still count. Run the reconciliation report on a production snapshot before go-live.
+- **Image uploads (V6-01):** configure an image store on the API before go-live — the Cloudinary trio (`CLOUDINARY_CLOUD_NAME`,
+  `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`; recommended) or `EMERGENT_LLM_KEY`; otherwise uploads answer "Image storage is not
+  configured" (see `deploy/ENVIRONMENT.md`, `IMAGE_STORAGE_PROVIDER`).
 Open launch-blocking owner decisions (29, `HOME_GENIES_OWNER_DECISION_REGISTER.md`), P03-A03 (cash-on-delivery collection on a
 cancelled order — detected by reconciliation), VG-07 (production behaviour never verified — this runbook's step 5 is the first check).

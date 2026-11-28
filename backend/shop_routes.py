@@ -16,7 +16,8 @@ except ImportError:  # other hosts (e.g. Vercel): same interface on the official
     _STRIPE_VIA_EMERGENT = False
 
 from money import to_paise, paise_to_float, mul_ratio, paise_of
-from cod_rules import refundable_total_paise, require_confirmer_role, refuse_own_sale, parse_collection_evidence, hold_reason
+from cod_rules import (refundable_total_paise, require_confirmer_role, refuse_own_sale, parse_collection_evidence, hold_reason,
+                       write_guard, CLOSED_ORDER_STATUSES)
 from pymongo.errors import DuplicateKeyError
 from core import (db, now_iso, new_id, get_current_user, get_settings, next_sequence, wallet_apply,
                   add_wallet_transaction, create_notification, log_audit, require_admin, P_PUBLIC)
@@ -320,6 +321,9 @@ async def cod_collected(order_id: str, request: Request, user: dict = Depends(ge
       4. only now is the body read and validated (amount, evidence type, reference),
       5. a manual exception, or any amount other than the order total, is HELD for independent review and never paid here,
       6. otherwise the order is claimed once with a conditional update and commission is distributed once.
+    Programme 03-C (P03-A03): the hold and the claim are conditional on `cod_rules.write_guard` (still cash-due, not cancelled,
+    same supplied / not-supplied split as the amount was computed from); a write that misses is decided from the order as it is
+    then (`_cod_claim_missed`). A refused attempt on a cancelled order is audited (`cod_collection_refused`).
     """
     require_confirmer_role(user)
     order = await db.orders.find_one({"id": order_id}, {"_id": 0})
@@ -328,14 +332,12 @@ async def cod_collected(order_id: str, request: Request, user: dict = Depends(ge
     if order.get("payment_method") != "cod":
         raise HTTPException(status_code=400, detail="This is not a cash-on-delivery order.")
     refuse_own_sale(user, order)
-    if order.get("payment_status") == "paid":
-        if order.get("completion_due"):     # Programme 01 (B-003): a repeated confirmation finishes an interrupted completion
-            from order_completion import complete_paid_order
-            await complete_paid_order(order_id, request, source="cod_collection_retry", notify=False)
-        return {"ok": True, "already": True}
+    if order.get("payment_status") in ("paid", "partially_refunded"):
+        return await _cod_already(order, user, request)
     if order.get("payment_status") == "cod_discrepancy":
         return {"ok": True, "discrepancy": True, "already": True}
-    if order.get("status") == "cancelled":
+    if order.get("status") in CLOSED_ORDER_STATUSES:
+        await _cod_refused(user, order, request, "collect", reported=_reported_cash(body))
         raise HTTPException(status_code=400, detail="This order is cancelled, so cash cannot be confirmed for it.")
     entry = parse_collection_evidence(body)
     from cod_rules import expected_cod_paise, unsupplied_goods_paise
@@ -345,26 +347,33 @@ async def cod_collected(order_id: str, request: Request, user: dict = Depends(ge
                 "recorded_by": user["id"], "recorded_at": now_iso(),
                 "verified_by_system": False}      # no courier or provider integration exists; the reference is recorded, not verified
     reason = hold_reason(entry.evidence_type, collected_p, expected_p)
+    # Programme 03-C (P03-A03): every write below is conditional on `write_guard` - still cash-due, NOT cancelled, and the same
+    # supplied / not-supplied vendor split the amount was computed from. The checks above read the order; this re-checks at the write.
+    guard = write_guard(order, "cod_pending")
+    _cod_fault("cod_before_claim", order_id=order_id)
     if reason:
         held = await db.orders.update_one(
-            {"id": order_id, "payment_status": "cod_pending"},
+            guard,
             {"$set": {"payment_status": "cod_discrepancy", "updated_at": now_iso(),
                       "cod_discrepancy": {"expected_paise": expected_p, "collected_paise": collected_p, "status": "open",
                                           "reason": reason, "evidence": evidence,
                                           "reported_by": user["id"], "reported_at": now_iso()}}})
-        if held.modified_count == 1:
-            await log_audit(user, "cod_discrepancy_reported", "order", order_id,
-                            new_value={"expected_paise": expected_p, "collected_paise": collected_p, "reason": reason,
-                                       "evidence_type": entry.evidence_type}, request=request)
-            for a in await db.users.find({"role": {"$in": ["super_admin", "accounts_admin"]}}, {"_id": 0, "id": 1}).to_list(20):
-                await create_notification(a["id"], "order", "COD discrepancy",
-                                          f"Order {order['order_number']}: expected {paise_to_float(expected_p)}, reported {paise_to_float(collected_p)}.",
-                                          meta={"order_id": order_id})
+        if held.modified_count != 1:
+            return await _cod_claim_missed(order_id, user, request, "hold",
+                                           report={"expected_paise": expected_p, "collected_paise": collected_p, "reason": reason,
+                                                   "evidence_type": entry.evidence_type})
+        await log_audit(user, "cod_discrepancy_reported", "order", order_id,
+                        new_value={"expected_paise": expected_p, "collected_paise": collected_p, "reason": reason,
+                                   "evidence_type": entry.evidence_type}, request=request)
+        for a in await db.users.find({"role": {"$in": ["super_admin", "accounts_admin"]}}, {"_id": 0, "id": 1}).to_list(20):
+            await create_notification(a["id"], "order", "COD discrepancy",
+                                      f"Order {order['order_number']}: expected {paise_to_float(expected_p)}, reported {paise_to_float(collected_p)}.",
+                                      meta={"order_id": order_id})
         return {"ok": True, "discrepancy": True, "expected": paise_to_float(expected_p), "collected": paise_to_float(collected_p),
                 "reason": reason}
 
     claim = await db.orders.update_one(
-        {"id": order_id, "payment_status": "cod_pending"},
+        guard,
         {"$set": {"payment_status": "paid", **_cod_delivery_fields(order),
                   "cod_expected_paise": expected_p, "cod_collected_paise": collected_p,
                   **({"commission_base_paise": paise_of(order, "subtotal_paise", "subtotal") - unsupplied_goods_paise(order)[1]}
@@ -375,24 +384,117 @@ async def cod_collected(order_id: str, request: Request, user: dict = Depends(ge
                   "cod_collection": {**evidence, "expected_paise": expected_p, "collected_paise": collected_p},
                   "cod_collected_at": now_iso(), "paid_at": now_iso(), "updated_at": now_iso(),
                   "completion_due": True}})          # Programme 01 (B-003): durable marker, written with the claim
-    from order_completion import complete_paid_order
     if claim.modified_count != 1:
-        # A repeated confirmation of a collection that was already claimed finishes an interrupted completion (idempotent).
-        if (await db.orders.find_one({"id": order_id}, {"_id": 0, "completion_due": 1}) or {}).get("completion_due"):
-            await complete_paid_order(order_id, request, source="cod_collection_retry", notify=False)
-        return {"ok": True, "already": True}
-
+        # A duplicate / retried / concurrent confirmation, or the order changed after it was read (cancelled, a vendor's part).
+        return await _cod_claim_missed(order_id, user, request, "collect",
+                                       report={"collected_paise": collected_p, "evidence_type": entry.evidence_type,
+                                               "evidence_reference": entry.evidence_reference})
+    _cod_fault("cod_after_claim", order_id=order_id)
+    from order_completion import complete_paid_order
     # invoice, vendor sales and the commission plan (refused unless the collection is proven) through the shared step
     done = await complete_paid_order(order_id, request, source="cod_collection", notify=False)
     order = await db.orders.find_one({"id": order_id}, {"_id": 0})
     result = done.get("commissions")
-    await log_audit(user, "cod_collected", "order", order_id,
-                    new_value={"amount": order.get("total"), "commissions": result}, request=request)
+    _cod_fault("cod_before_audit", order_id=order_id)
+    if await _cod_audit_claim(order_id):            # exactly one `cod_collected` record, even if a retry recovered it first
+        _cod_fault("cod_audit_after_marker", order_id=order_id)
+        await log_audit(user, "cod_collected", "order", order_id,
+                        new_value={"amount": order.get("total"), "collected_paise": order.get("cod_collected_paise"),
+                                   "commissions": result}, request=request)
+        await _cod_audit_done(order_id)
     await create_notification(order["user_id"], "order", "Order delivered",
                               f"Cash received for order {order['order_number']}. Thank you!",
                               "ऑर्डर डिलीवर हुआ",
                               f"ऑर्डर {order['order_number']} के लिए नकद प्राप्त हुआ। धन्यवाद!")
     return {"ok": True, "commissions": result}
+
+
+def _cod_fault(point: str, **ctx):
+    """Crash-injection hook for tests (no-op in the application)."""
+    return None
+
+
+AUDIT_LEASE_SECONDS = 120
+
+
+async def _cod_audit_claim(order_id: str, recovery: bool = False) -> bool:
+    """The one `cod_collected` audit record per order (review P03C-R03). The request takes the marker (`pending`) before writing
+    the record and marks it `done` after. A RETRY recovers the record only when none exists and the marker is absent or a
+    `pending` one older than the lease (its writer crashed) - so a normal duplicate click while the first request is still running
+    never writes or relabels it. Never written for a collection closed through a discrepancy review."""
+    now = datetime.now(timezone.utc)
+    mark = {"$set": {"cod_collection_audited": {"state": "pending", "at": now.isoformat()}}}
+    if not recovery:
+        r = await db.orders.update_one({"id": order_id, "cod_collection_audited": {"$exists": False}}, mark)
+        return r.modified_count == 1
+    stale = (now - timedelta(seconds=AUDIT_LEASE_SECONDS)).isoformat()
+    r = await db.orders.update_one({"id": order_id, "cod_collection.recorded_at": {"$lt": stale},
+                                    "$or": [{"cod_collection_audited": {"$exists": False}},
+                                            {"cod_collection_audited.state": "pending", "cod_collection_audited.at": {"$lt": stale}}]}, mark)
+    return r.modified_count == 1
+
+
+async def _cod_audit_done(order_id: str) -> None:
+    await db.orders.update_one({"id": order_id}, {"$set": {"cod_collection_audited.state": "done"}})
+
+
+def _reported_cash(body) -> Optional[dict]:
+    """Best effort: the cash an admin reports on an order that refuses it (Programme 03-D, review F3). An invalid body reports
+    nothing; the refusal itself is unchanged."""
+    try:
+        e = parse_collection_evidence(body)
+    except HTTPException:
+        return None
+    return {"collected_paise": to_paise(e.amount_collected), "evidence_type": e.evidence_type, "evidence_reference": e.evidence_reference}
+
+
+async def _cod_refused(user: dict, order: dict, request, attempt: str, reported: Optional[dict] = None) -> None:
+    """Programme 03-C: a refused COD resolution on a cancelled / refunded order is recorded (who, which attempt, the states it
+    met). Programme 03-D: and the cash reported with it (amount, evidence type and courier / provider reference) - cash a courier
+    took on a cancelled order must not vanish without a trace. No customer data."""
+    await log_audit(user, "cod_collection_refused", "order", order["id"],
+                    new_value={"attempt": attempt, "reason": "order_closed", "status": order.get("status"),
+                               "payment_status": order.get("payment_status"), **({"reported": reported} if reported else {})},
+                    request=request)
+
+
+async def _cod_already(order: dict, user: dict, request) -> dict:
+    """The collection is already recorded (a duplicate, a retry after a lost response, a retry after a crash): change nothing,
+    finish an interrupted completion, and write the missing audit record once if the original request never reached it."""
+    from order_completion import complete_paid_order
+    oid = order["id"]
+    if order.get("completion_due"):     # Programme 01 (B-003): a repeated confirmation finishes an interrupted completion
+        await complete_paid_order(oid, request, source="cod_collection_retry", notify=False)
+    c = order.get("cod_collection") or {}
+    direct = c and (order.get("cod_discrepancy") or {}).get("status") != "resolved"
+    if direct and (order.get("cod_collection_audited") or {}).get("state") != "done":
+        # (an order collected before this marker existed already has its record: the existence check covers it)
+        if await db.audit_logs.find_one({"entity_id": oid, "action": "cod_collected"}, {"_id": 1}):
+            if order.get("cod_collection_audited"):
+                await _cod_audit_done(oid)
+        elif await _cod_audit_claim(oid, recovery=True):
+            await log_audit({"id": c.get("recorded_by"), "email": None}, "cod_collected", "order", oid,
+                            new_value={"amount": order.get("total"), "collected_paise": order.get("cod_collected_paise"),
+                                       "recovered": True, "recovered_by": user["id"]}, request=request)
+            await _cod_audit_done(oid)
+    return {"ok": True, "already": True}
+
+
+async def _cod_claim_missed(order_id: str, user: dict, request, attempt: str, report: dict = None) -> dict:
+    """The conditional write missed: decide from the order as it is NOW, never from the earlier read."""
+    cur = await db.orders.find_one({"id": order_id}, {"_id": 0}) or {}
+    if cur.get("payment_status") in ("paid", "partially_refunded"):
+        if report and attempt == "hold":   # review P03C-R11: a mismatch / exception report that lost to a full confirmation is kept
+            await log_audit(user, "cod_report_after_collection", "order", order_id,
+                            new_value={**report, "recorded_collected_paise": cur.get("cod_collected_paise")}, request=request)
+        return await _cod_already(cur, user, request)
+    if cur.get("payment_status") == "cod_discrepancy":
+        return {"ok": True, "discrepancy": True, "already": True}
+    if cur.get("status") in CLOSED_ORDER_STATUSES:
+        await _cod_refused(user, cur, request, attempt, reported=report)
+        raise HTTPException(status_code=409, detail="This order was cancelled just now, so cash cannot be confirmed for it.")
+    raise HTTPException(status_code=409, detail="This order changed just now (a seller's part of it changed, so the amount to "
+                                                "collect may be different). Refresh and confirm again.")
 
 
 @router.get("/orders")
@@ -566,12 +668,23 @@ async def _reserve_refund(order_id: str, event: dict):
         refunded_filter = {"refunded_paise": already_p}
     else:   # legacy order: guard on the stored float counter exactly as it was read
         refunded_filter = {"refunded_paise": {"$exists": False}, "refunded_amount": order.get("refunded_amount")}
+    # Programme 03-E (E1): the case's reservation becomes refunded money in the SAME update (no window where it counts twice
+    # or not at all). A booking without a case (legacy one-step refunds) has no reservation to release.
+    hold_key = None
+    if event.get("case_id"):
+        hold_key = (await db.refund_cases.find_one({"id": event["case_id"]}, {"_id": 0, "source_key": 1}) or {}).get("source_key")
+    update = {"$set": {"refunded_paise": new_total_p, "refunded_amount": paise_to_float(new_total_p), "updated_at": now_iso(),
+                       "payment_status": "refunded" if event["closes_order"] else "partially_refunded",
+                       "financials_reversed": bool(event["closes_order"])},
+              "$push": {"refund_event_ids": event["id"]}}
+    if hold_key and any(h.get("key") == hold_key for h in order.get("refund_holds") or []):
+        update["$pull"] = {"refund_holds": {"key": hold_key}}
+        update["$inc"] = {"refund_hold_version": 1}
     claim = await db.orders.update_one(
-        {"id": order_id, "refund_event_ids": {"$ne": event["id"]}, **refunded_filter},
-        {"$set": {"refunded_paise": new_total_p, "refunded_amount": paise_to_float(new_total_p), "updated_at": now_iso(),
-                  "payment_status": "refunded" if event["closes_order"] else "partially_refunded",
-                  "financials_reversed": bool(event["closes_order"])},
-         "$push": {"refund_event_ids": event["id"]}})
+        # Programme 03-D: also pinned to a money-in payment state at the write (the caller checked it on its read)
+        {"id": order_id, "refund_event_ids": {"$ne": event["id"]}, "payment_status": {"$in": ["paid", "partially_refunded", "refunded"]},
+         **refunded_filter},
+        update)
     if claim.modified_count == 1:
         return None
     current = await db.orders.find_one({"id": order_id}, {"_id": 0, "refund_event_ids": 1})
@@ -686,6 +799,16 @@ async def reverse_order_financials(order_id: str, actor: dict = None, request: R
         await resume_distribution(order_id)             # no clawback may act on a half-created commission
     order = await db.orders.find_one({"id": order_id}, {"_id": 0})
     n = 0
+    case_kind = (await db.refund_cases.find_one({"id": event.get("case_id")}, {"_id": 0, "kind": 1}) or {}).get("kind") \
+        if event.get("case_id") else None
+    if case_kind == "cod_excess":
+        # Programme 03-E (P03C-OD-02): returning EXCESS cash touches no sale, vendor share or commission (none was ever made on it)
+        done = await db.order_refunds.update_one({"id": event_id, "status": "processing"},
+                                                 {"$set": {"status": "completed", "clawbacks": 0, "completed_at": now_iso(), "excess_only": True}})
+        if done.modified_count == 1:
+            await log_audit(actor, "order_excess_cash_refunded", "order", order_id,
+                            new_value={"refund_amount": event["amount"], "reference": reference, "reason": reason}, request=request)
+        return {"reversed": 0, "refund_amount": event["amount"], "refund_event": event_id}
     comms = await db.commissions.find({"order_id": order_id, "$or": [
         {"status": {"$in": ["PENDING", "RELEASED", "PARTIALLY_REVERSED", "HELD"]}},     # HELD: legacy manual holds changed the status
         {"reversal_records.event_id": event_id}]}, {"_id": 0}).to_list(1000)

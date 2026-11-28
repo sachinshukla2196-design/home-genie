@@ -116,7 +116,8 @@ async def admin_users(status: Optional[str] = None, admin: dict = Depends(requir
     q = {"role": {"$in": ["distributor", "customer", "vendor"]}}
     if status:
         q["status"] = status
-    users = await db.users.find(q, {"_id": 0, "password_hash": 0, "env_credential_marker": 0}).sort("created_at", -1).to_list(1000)
+    # V6 review M1: the list never shows photos; leaving them out keeps the response small (a profile photo may be a data URL)
+    users = await db.users.find(q, {"_id": 0, "password_hash": 0, "env_credential_marker": 0, "photo": 0}).sort("created_at", -1).to_list(1000)
     for u in users:
         if u.get("aadhaar_number"):
             u["aadhaar_masked"] = mask_aadhaar(u["aadhaar_number"])
@@ -392,6 +393,13 @@ async def update_order_status(order_id: str, body: OrderStatusBody, request: Req
         raise HTTPException(status_code=404, detail="Order not found.")
     if body.status == "refunded" and o.get("payment_status") in ("paid", "partially_refunded"):
         raise HTTPException(status_code=400, detail="Use the Refund action (with amount & payment reference) to refund a paid order.")
+    if body.status == "refunded" and o.get("payment_status") != "refunded" and o.get("status") != "refunded":
+        # Programme 03-D (P03C-R04): an order is shown as refunded only after its money was actually returned through the refund
+        # flow (payment_status "refunded"). Nothing was paid on this order (COD cash not collected / held, online payment not
+        # captured), so marking it refunded would record a refund of money never received - and, not being a cancellation, it
+        # would also keep the order's stock reserved. Cancel it instead.
+        raise HTTPException(status_code=409, detail="Nothing has been paid on this order, so it cannot be marked refunded. "
+                                                    "Cancel it instead (its stock is returned).")
     if o.get("needs_refund") and o.get("payment_status") in ("paid", "partially_refunded") and body.status != "cancelled":
         raise HTTPException(status_code=400, detail="This order was paid after it expired and cannot be fulfilled. "
                                                     "Refund it from the Needs refund queue.")
@@ -423,6 +431,7 @@ async def update_order_status(order_id: str, body: OrderStatusBody, request: Req
         raise HTTPException(status_code=403, detail="Only the super admin or an admin can cancel an order that has been paid or is awaiting cash collection.")
     if cancelling:   # the restock decision is stored atomically with the status change; recovery replays it if interrupted
         upd["$push"] = {"restock_intents": intent("admin_cancel", admin["id"], prev_status=o.get("status", ""))}
+        upd["$set"]["cancelled_at"] = now_iso()     # Programme 03-C: when it was cancelled (as the customer and expiry paths record)
         if o.get("payment_status") in ("paid", "partially_refunded") and not o.get("needs_refund"):
             upd["$set"]["refund_due_cancel"] = True      # G1: the refund obligation is recorded with the cancellation itself
     # Programme 03-B: also conditional on the payment state read above - the refund marker is decided from it, so a payment that
@@ -443,9 +452,20 @@ async def update_order_status(order_id: str, body: OrderStatusBody, request: Req
     await create_notification(o["user_id"], "order", "Order update",
                               f"Your order {o['order_number']} is now {body.status}.",
                               "ऑर्डर अपडेट", f"आपका ऑर्डर {o['order_number']} अब {body.status} है।")
+    hold = None
+    if cancelling and o.get("payment_status") == "cod_discrepancy":
+        # Programme 03-D: the order is cancelled with a COD collection HELD for review (cash reported, not confirmed). No policy
+        # is applied here (owner decision P03C-OD-01): the reported cash is put on record and finance is pointed at it.
+        d = o.get("cod_discrepancy") or {}
+        hold = {"reported_paise": d.get("collected_paise"), "expected_paise": d.get("expected_paise"), "reason": d.get("reason"),
+                "decision": "P03C-OD-01",
+                "message": "A COD collection was held for review on this order. Its reported cash is not recorded as collected; "
+                           "finance must review it (it is listed in the financial reconciliation report, COD section)."}
     await log_audit(admin, "order_status_changed", "order", order_id,
-                    old_value={"status": o["status"]}, new_value={"status": body.status, "restock": restock, "reason": body.reason.strip()}, request=request)
-    return {"ok": True, "restock": restock, "refund_case": refund_case}
+                    old_value={"status": o["status"], "payment_status": o.get("payment_status")},
+                    new_value={"status": body.status, "restock": restock, "reason": body.reason.strip(),
+                               **({"cod_hold_open": {k: v for k, v in hold.items() if k != "message"}} if hold else {})}, request=request)
+    return {"ok": True, "restock": restock, "refund_case": refund_case, **({"cod_hold_open": hold} if hold else {})}
 
 
 class RefundBody(BaseModel):
@@ -480,17 +500,22 @@ async def refund_order(order_id: str, body: RefundBody, request: Request, admin:
         raise HTTPException(status_code=400, detail=f"Refund amount must be between 0 and ₹{paise_to_float(remaining_p)}.")
     case = None
     if body.cancel_order and o.get("status") != "cancelled":
-        await db.orders.update_one({"id": order_id, "status": {"$ne": "cancelled"}}, {
+        # Programme 03-D (review F6): pinned to the payment state read - the refund marker below is decided from it
+        cancelled = await db.orders.update_one({"id": order_id, "status": {"$ne": "cancelled"}, "payment_status": o.get("payment_status")}, {
             "$set": {"status": "cancelled", "cancel_reason": "admin_refund", "cancelled_at": now_iso(), "updated_at": now_iso(),
                      "refund_due_cancel": True},
             "$push": {"restock_intents": intent("admin_cancel", admin["id"], prev_status=o.get("status", ""))}})
+        if cancelled.modified_count != 1:
+            raise HTTPException(status_code=409, detail="This order was just updated. Refresh and try again.")
         await run_intents(order_id)
         case = await settle_paid_cancellation(order_id)
     if case is None:
         # an order that already has an open refund case awaiting review (late payment, cancellation, vendor rejection, return):
         # this action initiates THAT case instead of creating a second one for the same money
         want = to_paise(body.amount) if body.amount is not None else None
-        async for open_case in db.refund_cases.find({"order_id": order_id, "status": "awaiting_review"}, {"_id": 0}).sort("created_at", 1):
+        async for open_case in db.refund_cases.find({"order_id": order_id, "status": "awaiting_review",
+                                                     "kind": {"$ne": "cod_excess"}},            # E5 audit #4: excess cash is its own case
+                                                    {"_id": 0}).sort("created_at", 1):
             if want is None or want <= open_case["amount_paise"]:
                 case = open_case
                 break
@@ -500,10 +525,14 @@ async def refund_order(order_id: str, body: RefundBody, request: Request, admin:
         if amount_p <= 0 or amount_p > room:
             raise HTTPException(status_code=409, detail="This amount is already covered by an open refund case. Open it from Operations, Refunds.")
         case, _ = await open_refund_case(o, "admin_refund", amount_p, body.reason or "Refund recorded by an admin", f"adminrefund:{order_id}:{ref}")
+        if case is None:      # Programme 03-E: every refundable rupee is already promised by other cases (or refunded)
+            raise HTTPException(status_code=409, detail="Nothing is left to refund on this order: other refund cases already cover it.")
     elif body.amount is not None and to_paise(body.amount) < case["amount_paise"]:
         case["amount_paise"] = to_paise(body.amount)
     if case["status"] == "awaiting_review":
         case = await initiate_case_as(case, admin, case["amount_paise"], body.reason, proposed_reference=ref)
+        from returns_routes import sync_refund_holds
+        await sync_refund_holds(order_id)          # Programme 03-E: a lowered case releases the rest of its reservation
     elif admin["id"] not in ({case.get("initiated_by")} | set(case.get("initiators") or [])):
         raise HTTPException(status_code=409, detail="This refund is already being handled. Open it from Operations, Refunds.")
     await log_audit(admin, "refund_recorded_for_confirmation", "order", order_id,

@@ -60,7 +60,14 @@ export default function AdminOrders() {
   }, []);
   useEffect(() => { load(); }, [load]);
 
-  const change = async (id, status) => { try { await API.put(`/admin/orders/${id}/status`, { status }); toast.success(t("cta.save")); load(); } catch (e) { toast.error(apiError(e)); } };
+  const change = async (id, status) => {
+    try {
+      const { data } = await API.put(`/admin/orders/${id}/status`, { status });
+      toast.success(t("cta.save"));
+      if (data?.cod_hold_open) toast.warning(data.cod_hold_open.message, { duration: 12000 });   // P03-D: cash reported on a held COD order
+      load();
+    } catch (e) { toast.error(apiError(e)); }
+  };
 
   // Collection needs the amount actually received, the evidence type and a reference. Nothing is assumed or pre-filled,
   // and the server repeats every check. A manual exception is held for finance review, not marked paid.

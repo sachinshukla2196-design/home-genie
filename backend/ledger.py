@@ -34,6 +34,10 @@ COMMISSION = "COMMISSION"          # negative when charged on a sale, positive w
 TYPES = (SALE, SALE_REVERSAL, REFUND, ADJUSTMENT, SETTLEMENT_PAID, COMMISSION)
 
 SALE_BLOCKING_FULFILMENT = {"rejected", "cancelled"}      # no sale for a vendor who did not supply the goods
+# Programme 03-D (review F2): goods returned to origin were not supplied either (eligibility.NOT_SUPPLIED); no NEW sale is posted
+# for them (e.g. a COD order collected after one group came back). Kept separate from the set above so the repair sweep does not
+# start reversing historical returns to origin, which remain finance's decision (returns_routes.historical_rto_report).
+NO_NEW_SALE_FULFILMENT = SALE_BLOCKING_FULFILMENT | {"returned_to_origin"}
 HELD_PAYMENT_STATUSES = {"cod_discrepancy"}
 
 
@@ -70,8 +74,11 @@ async def _entries(vendor_id: str, order_id: str, etype: str) -> int:
 
 
 def _sale_eligible(order: dict, fulfilment: dict) -> bool:
+    # Programme 03-E (E5 audit #2): a CANCELLED order never becomes a sale (e.g. cash recorded on a cancelled order through the
+    # approved hold close is owed back in full). Sales posted before a cancellation are unchanged (reversed by the existing flow).
     return (order.get("payment_status") in ("paid", "partially_refunded", "refunded") and not order.get("needs_refund")
-            and fulfilment.get("status") not in SALE_BLOCKING_FULFILMENT)
+            and order.get("status") != "cancelled"
+            and fulfilment.get("status") not in NO_NEW_SALE_FULFILMENT)
 
 
 async def post_order_collected(order: dict, scale: Optional[tuple] = None) -> int:
@@ -86,8 +93,10 @@ async def post_order_collected(order: dict, scale: Optional[tuple] = None) -> in
         amt = vendor_lines_paise(order, f["vendor_id"])
         # a COD order accepted short: scale each sale by collected / expected (expected excludes unsupplied goods - C-8)
         exp_p = order["cod_expected_paise"] if isinstance(order.get("cod_expected_paise"), int) else paise_of(order, "total_paise", "total")
+        # Programme 03-E (P03C-OD-02, option A): only a SHORT collection scales sales down; cash above the amount due is owed
+        # back to the customer (`cod_excess_paise`) and never scales a sale up (eligible sales = min(cash, amount due))
         sc = scale or ((order["cod_collected_paise"], exp_p) if isinstance(order.get("cod_collected_paise"), int)
-                       and order.get("cod_collected_paise") != exp_p else None)
+                       and order.get("cod_collected_paise") < exp_p else None)
         if sc:
             amt = mul_ratio(amt, sc[0], sc[1])
         if amt > 0:
@@ -142,6 +151,8 @@ async def post_refund_shares(order: dict, refund: dict) -> int:
     """Post each vendor's share of one customer refund event. The refund that closes the order takes exactly the remainder,
     so the vendor's refunds always add up to the sale to the paisa. Idempotent per (refund event, vendor)."""
     n = 0
+    if refund.get("excess_only"):
+        return 0           # Programme 03-E (E5 audit #1): returning excess COD cash is not a goods refund - no vendor share
     from cod_rules import refund_basis_paise
     total_p = refund_basis_paise(order, paise_of(order, "total_paise", "total"))     # goods value the sale shares (audit C-11)
     amt_p = refund["amount_paise"] if isinstance(refund.get("amount_paise"), int) else paise_of(refund, "amount_paise", "amount")
@@ -178,7 +189,8 @@ async def _missing_entries(o: dict) -> int:
         if f.get("status") in SALE_BLOCKING_FULFILMENT and has_sale and \
                 not await db.vendor_ledger.find_one({"source_key": f"salerev:{o['id']}:{vid}"}, {"_id": 1}):
             n += 1
-    async for r in db.order_refunds.find({"order_id": o["id"], "status": "completed"}, {"_id": 0, "id": 1, "vendor_id": 1}):
+    async for r in db.order_refunds.find({"order_id": o["id"], "status": "completed", "excess_only": {"$ne": True}},
+                                         {"_id": 0, "id": 1, "vendor_id": 1}):
         for f in o.get("fulfilments", []):
             if r.get("vendor_id") and r["vendor_id"] != f["vendor_id"]:
                 continue

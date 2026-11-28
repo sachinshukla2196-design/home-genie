@@ -14,20 +14,46 @@ import shop_routes  # noqa: E402
 TOTAL = 118000
 
 
+def _match(d, q):
+    """The subset of the MongoDB query language the handlers use (Programme 03-C's write guard adds $nin / $in / $and /
+    $elemMatch / $exists): equality, dotted-free field operators, conjunctions and array element matches."""
+    for k, v in q.items():
+        if k == "$and":
+            if not all(_match(d, sub) for sub in v):
+                return False
+            continue
+        cur = d.get(k)
+        if isinstance(v, dict) and any(op.startswith("$") for op in v):
+            for op, arg in v.items():
+                if op == "$in" and cur not in arg:
+                    return False
+                if op == "$nin" and cur in arg:
+                    return False
+                if op == "$ne" and cur == arg:
+                    return False
+                if op == "$exists" and (k in d) != bool(arg):
+                    return False
+                if op == "$elemMatch" and not any(_match(e, arg) for e in (cur or [])):
+                    return False
+        elif cur != v:
+            return False
+    return True
+
+
 class _Coll:
     def __init__(self, docs, log):
         self.docs, self.log = docs, log
 
     async def find_one(self, q, proj=None):
         for d in self.docs:
-            if all(d.get(k) == v for k, v in q.items()):
+            if _match(d, q):
                 return dict(d)
         return None
 
     async def update_one(self, q, upd):
         self.log.append(("update", q, upd))
         for d in self.docs:
-            if all(d.get(k) == v for k, v in q.items()):
+            if _match(d, q):
                 d.update(upd.get("$set", {}))
                 for k in upd.get("$unset", {}):          # Programme 01: the completion marker is cleared with $unset
                     d.pop(k, None)
@@ -47,6 +73,7 @@ class _Db:
         self.orders = _Coll([order], self.writes)
         self.users = _Coll([], self.writes)
         self.commission_plans = _Coll([], self.writes)   # read by the shared completion step (Programme 01, B-003)
+        self.audit_logs = _Coll([], self.writes)         # read when a retry checks for the collection's audit record (P03-C)
 
 
 def _order(**kw):
@@ -207,7 +234,8 @@ def test_distribute_guard_does_not_touch_online_orders(monkeypatch):
 
 # ---------------------------------------------------------------- partial-collection refund reservation (fake DB, NOT MongoDB integration)
 class _RefundOrders:
-    """Just enough of orders.find_one/update_one for _reserve_refund: equality, $ne and $exists, with $set and $push."""
+    """Just enough of orders.find_one/update_one for _reserve_refund: equality, $ne, $exists and $in (Programme 03-D: the
+    reservation is also conditional on a money-in payment state), with $set and $push."""
     def __init__(self, doc):
         self.doc = doc
 
@@ -223,6 +251,9 @@ class _RefundOrders:
                     return False
             elif isinstance(v, dict) and "$exists" in v:
                 if (k in doc) != v["$exists"]:
+                    return False
+            elif isinstance(v, dict) and "$in" in v:
+                if cur not in v["$in"]:
                     return False
             elif cur != v:
                 return False

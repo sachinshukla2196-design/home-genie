@@ -200,7 +200,7 @@ export const vendorPanel = {
     "vx.cod.state.collected": "Cash confirmed", "vx.cod.state.discrepancy": "Amount mismatch", "vx.cod.state.not_applicable": "Not applicable",
 
     "vx.noti.inAppOnly": "These are in-app notifications. E-mail and SMS alerts are not enabled for your account.", "vx.noti.markAll": "Mark all as read", "vx.noti.allRead": "All notifications marked as read", "vx.noti.unreadOnly": "Unread only",
-    "vx.noti.empty": "No notifications.", "vx.noti.new": "New", "vx.noti.type.order": "Orders", "vx.noti.type.stock": "Stock", "vx.noti.type.vendor": "Account", "vx.noti.type.points": "Points", "vx.noti.type.security": "Security",
+    "vx.noti.empty": "No notifications.", "vx.noti.new": "New", "vx.noti.delete": "Delete notification", "vx.noti.deleted": "Notification deleted", "vx.noti.deleting": "Deleting…", "vx.noti.deleteFailed": "The notification could not be deleted. Please try again.", "vx.noti.type.order": "Orders", "vx.noti.type.stock": "Stock", "vx.noti.type.vendor": "Account", "vx.noti.type.points": "Points", "vx.noti.type.security": "Security",
 
     "vx.sup.sub": "Ask HOME GENIES for help. Every ticket keeps the full conversation.", "vx.sup.new": "New ticket", "vx.sup.newHelp": "Tell us what happened. Link the order, product or settlement if there is one.", "vx.sup.number": "Ticket",
     "vx.sup.subject": "Subject", "vx.sup.message": "Message", "vx.sup.category": "Category", "vx.sup.priority": "Priority", "vx.sup.urgentHint": "Money problems are always treated as high priority.", "vx.sup.urgent": "Urgent",
@@ -422,7 +422,7 @@ export const vendorPanel = {
     "vx.cod.state.collected": "नकद की पुष्टि हुई", "vx.cod.state.discrepancy": "राशि में अंतर", "vx.cod.state.not_applicable": "लागू नहीं",
 
     "vx.noti.inAppOnly": "ये ऐप के अंदर की सूचनाएँ हैं। आपके खाते के लिए ई-मेल और SMS अलर्ट चालू नहीं हैं।", "vx.noti.markAll": "सभी पढ़ा हुआ चिह्नित करें", "vx.noti.allRead": "सभी सूचनाएँ पढ़ी हुई चिह्नित", "vx.noti.unreadOnly": "केवल अपठित",
-    "vx.noti.empty": "कोई सूचना नहीं।", "vx.noti.new": "नई", "vx.noti.type.order": "ऑर्डर", "vx.noti.type.stock": "स्टॉक", "vx.noti.type.vendor": "खाता", "vx.noti.type.points": "पॉइंट्स", "vx.noti.type.security": "सुरक्षा",
+    "vx.noti.empty": "कोई सूचना नहीं।", "vx.noti.new": "नई", "vx.noti.delete": "सूचना हटाएँ", "vx.noti.deleted": "सूचना हटा दी गई", "vx.noti.deleting": "हटाया जा रहा है…", "vx.noti.deleteFailed": "सूचना हटाई नहीं जा सकी। कृपया फिर से कोशिश करें।", "vx.noti.type.order": "ऑर्डर", "vx.noti.type.stock": "स्टॉक", "vx.noti.type.vendor": "खाता", "vx.noti.type.points": "पॉइंट्स", "vx.noti.type.security": "सुरक्षा",
 
     "vx.sup.sub": "HOME GENIES से मदद माँगें। हर टिकट में पूरी बातचीत सुरक्षित रहती है।", "vx.sup.new": "नया टिकट", "vx.sup.newHelp": "बताएँ क्या हुआ। यदि कोई ऑर्डर, उत्पाद या निपटान है तो उसे जोड़ें।", "vx.sup.number": "टिकट",
     "vx.sup.subject": "विषय", "vx.sup.message": "संदेश", "vx.sup.category": "श्रेणी", "vx.sup.priority": "प्राथमिकता", "vx.sup.urgentHint": "पैसों की समस्याएँ हमेशा उच्च प्राथमिकता से देखी जाती हैं।", "vx.sup.urgent": "अत्यावश्यक",

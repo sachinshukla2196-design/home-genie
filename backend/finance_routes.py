@@ -14,7 +14,7 @@ from pymongo.errors import DuplicateKeyError
 import ledger as L
 from core import db, now_iso, new_id, require_admin, log_audit, create_notification, next_sequence
 from money import to_paise, paise_to_float, paise_of
-from cod_rules import refuse_own_sale, parse_resolution, check_resolution_amount
+from cod_rules import refuse_own_sale, parse_resolution, check_resolution_amount, write_guard, CLOSED_ORDER_STATUSES
 from pagination import clamp_page, page_meta
 from vendor_routes import require_approved_vendor
 
@@ -451,6 +451,18 @@ async def admin_reconcile(request: Request, dry_run: bool = False, admin: dict =
 
 
 # ================================================================== admin: COD discrepancies
+def _cod_fault(point: str, **ctx):
+    """Crash-injection hook for tests (no-op in the application)."""
+    return None
+
+
+async def _resolution_refused(admin: dict, order: dict, request) -> None:
+    """Programme 03-C: a refused resolution of a hold on a cancelled order is on record (ids and states only)."""
+    await log_audit(admin, "cod_discrepancy_resolution_refused", "order", order["id"],
+                    new_value={"reason": "order_closed", "status": order.get("status"), "payment_status": order.get("payment_status")},
+                    request=request)
+
+
 @router.post("/admin/finance/cod-discrepancies/{order_id}/resolve")
 async def resolve_cod_discrepancy(order_id: str, request: Request, admin: dict = Depends(require_finance), body: Any = Body(default=None)):
     """Close a held COD order after independent review. Rules live in `cod_rules`.
@@ -464,42 +476,140 @@ async def resolve_cod_discrepancy(order_id: str, request: Request, admin: dict =
     o = await db.orders.find_one({"id": order_id}, {"_id": 0})
     if not o or o.get("payment_status") != "cod_discrepancy":
         raise HTTPException(status_code=404, detail="No open COD discrepancy on this order.")
+    if o.get("status") in CLOSED_ORDER_STATUSES:
+        # Programme 03-C (P03-A03): a cancelled order is never newly resolved as a COD collection. What happens to cash reported
+        # on a cancelled held order is an open owner decision (P03C-OD-01); reconciliation reports it for a person meanwhile.
+        await _resolution_refused(admin, o, request)
+        raise HTTPException(status_code=409, detail="This order was cancelled, so its COD hold cannot be closed as a collection. "
+                                                    "Finance must review the cash reported on it.")
     d = o["cod_discrepancy"]
     if d.get("reported_by") == admin["id"]:
         # maker and checker must differ: whoever reported the mismatch or exception cannot also close it
         raise HTTPException(status_code=403, detail="A different finance admin must resolve this COD discrepancy.")
     refuse_own_sale(admin, o)
     r = parse_resolution(body)
-    expected_p = d["expected_paise"]
+    # Programme 03-C (review P03C-R01 / R02): the cash due is what it is NOW, by the existing C-8 rule (goods a vendor did not
+    # supply are not collected) - not the amount computed when the hold was reported. A vendor may reject its part while the order
+    # is held; resolving against the hold-time amount would record cash for goods that are never delivered, with no refund owed.
+    from cod_rules import expected_cod_paise, unsupplied_goods_paise
+    expected_p = expected_cod_paise(o)
     collected_p = to_paise(r.collected_amount)
+    if expected_p != d["expected_paise"] and collected_p > expected_p and r.resolution != "confirm_excess":
+        raise HTTPException(status_code=422, detail=f"A seller did not supply part of this order after the hold was reported: "
+                                                    f"{paise_to_float(expected_p)} is due now, not {paise_to_float(d['expected_paise'])}. "
+                                                    "Cash above the amount due cannot be recorded as a collection.")
     check_resolution_amount(r.resolution, collected_p, expected_p)
+    unsupplied_base = unsupplied_goods_paise(o)[1]
+    # Programme 03-E (owner-approved P03C-OD-02, option A): the verified cash is recorded as received; the sale basis is the
+    # amount legitimately due (eligible sales = min(cash, due)); the rest is owed back to the customer as its own refund case
+    # (`codexcess:<order>`, marker written in the same update). Never vendor revenue, commission, settlement or platform revenue.
+    excess_p = collected_p - expected_p if r.resolution == "confirm_excess" else 0
     now = now_iso()
     collection = {"type": r.evidence_type, "reference": r.evidence_reference, "note": r.reason, "recorded_by": admin["id"],
                   "recorded_at": now, "verified_by_system": False,       # recorded at review; no courier or provider integration verifies it
                   "expected_paise": expected_p, "collected_paise": collected_p}
+    _cod_fault("cod_resolve_before_claim", order_id=order_id)
     claim = await db.orders.update_one(
-        {"id": order_id, "payment_status": "cod_discrepancy"},
+        write_guard(o, "cod_discrepancy"),        # Programme 03-C: still held, not cancelled, same vendor split - at the write
         {"$set": {"payment_status": "paid", **_cod_delivery_fields(o), "cod_collected_paise": collected_p, "cod_expected_paise": expected_p, "cod_collected_by": admin["id"],
                   "cod_collected_role": "admin", "cod_collected_at": now, "paid_at": now, "updated_at": now,
                   "cod_collection": collection,
                   "cod_discrepancy.status": "resolved", "cod_discrepancy.resolution": r.resolution,
                   "cod_discrepancy.resolved_by": admin["id"], "cod_discrepancy.resolved_at": now, "cod_discrepancy.note": r.reason,
                   "cod_discrepancy.resolution_evidence": {"type": r.evidence_type, "reference": r.evidence_reference,
-                                                          "collected_paise": collected_p, "reviewer": admin["id"], "reviewed_at": now},
+                                                          "collected_paise": collected_p, "reviewer": admin["id"], "reviewed_at": now,
+                                                          "expected_paise": expected_p},
+                  # same commission base rule as a direct collection (C-8): goods no vendor supplied earn no commission
+                  **({"commission_base_paise": paise_of(o, "subtotal_paise", "subtotal") - unsupplied_base} if unsupplied_base else {}),
                   **({"commission_note": "short_collection_held", "cod_short_collected": True,
                       "cod_shortfall_paise": expected_p - collected_p} if r.resolution == "accept_short" else {}),
+                  **({"cod_excess_paise": excess_p, "cod_excess_due": True} if excess_p > 0 else {}),
                   "completion_due": True}})          # Programme 01 (B-003): durable marker, written with the claim
     if claim.modified_count != 1:
+        cur = await db.orders.find_one({"id": order_id}, {"_id": 0}) or {}
+        if cur.get("payment_status") == "cod_discrepancy" and cur.get("status") in CLOSED_ORDER_STATUSES:
+            await _resolution_refused(admin, cur, request)
+            raise HTTPException(status_code=409, detail="This order was cancelled just now, so its COD hold cannot be closed as a "
+                                                        "collection. Finance must review the cash reported on it.")
+        if cur.get("payment_status") == "cod_discrepancy":
+            raise HTTPException(status_code=409, detail="This order changed just now (a seller's part of it changed). Refresh and review again.")
         raise HTTPException(status_code=409, detail="This discrepancy was just resolved.")
+    _cod_fault("cod_resolve_after_claim", order_id=order_id)
     # Invoice, vendor sales (scaled to a short collection) and the commission plan through the ONE shared completion step.
     # The commission step itself refuses unless collection_is_proven(order) - a short collection never earns commission.
     from order_completion import complete_paid_order
     done = await complete_paid_order(order_id, request, source="cod_discrepancy_resolution", notify=False)
-    commissions = done.get("commissions") if r.resolution == "confirm_full" else None
+    if excess_p > 0:
+        _cod_fault("cod_resolve_before_excess_case", order_id=order_id)
+        from returns_routes import settle_cod_excess
+        await settle_cod_excess(order_id)           # one customer refund case for the excess; re-run by the sweep after a crash
+    commissions = done.get("commissions") if r.resolution in ("confirm_full", "confirm_excess") else None
     await log_audit(admin, "cod_discrepancy_resolved", "order", order_id, old_value=d,
-                    new_value={"resolution": r.resolution, "reason": r.reason, "collected_paise": collected_p,
+                    new_value={"resolution": r.resolution, "reason": r.reason, "collected_paise": collected_p, "due_paise": expected_p,
+                               **({"excess_paise": excess_p} if excess_p else {}),
                                "evidence_type": r.evidence_type, "evidence_reference": r.evidence_reference}, request=request)
-    return {"ok": True, "resolution": r.resolution, "commissions": commissions}
+    return {"ok": True, "resolution": r.resolution, "commissions": commissions, **({"excess_paise": excess_p} if excess_p else {})}
+
+
+@router.post("/admin/finance/cod-discrepancies/{order_id}/close-cancelled")
+async def close_cancelled_cod_hold(order_id: str, request: Request, admin: dict = Depends(require_finance), body: Any = Body(default=None)):
+    """Programme 03-E (owner-approved P03C-OD-01, option C). A COD order was cancelled while its cash collection was HELD for
+    review. Its hold cannot be resolved as an ordinary collection (a cancelled order is never a sale); finance records the ACTUAL
+    cash outcome instead, with evidence, by a reviewer who is not the reporter:
+      - 0 (no cash received): the hold is closed `closed_not_collected`; payment state back to cash-due on a cancelled order
+        (nothing collected, nothing owed);
+      - X > 0 (verified cash received): X is recorded as collected on the cancelled order and, in the SAME update, the existing
+        cancellation refund obligation is marked (`refund_due_cancel`) - legitimate amount due on a cancelled order is 0, so all
+        of X is owed back (G1 case `cancel:<order>`, reserved and capped at X). No sale, vendor payable, commission or
+        settlement eligibility can arise: the order is cancelled and is never completed.
+    The hold record and its evidence are kept; the outcome is added to it. One conditional write; a repeat is refused (409)."""
+    from cod_rules import parse_cancelled_hold_close
+    o = await db.orders.find_one({"id": order_id}, {"_id": 0})
+    if not o or o.get("payment_status") != "cod_discrepancy" or (o.get("cod_discrepancy") or {}).get("status") != "open":
+        raise HTTPException(status_code=404, detail="No open COD hold on this order.")
+    if o.get("status") != "cancelled":
+        raise HTTPException(status_code=409, detail="This order is not cancelled: resolve its COD hold with the usual review.")
+    d = o["cod_discrepancy"]
+    if d.get("reported_by") == admin["id"]:
+        raise HTTPException(status_code=403, detail="A different finance admin must close this COD hold.")
+    refuse_own_sale(admin, o)
+    r = parse_cancelled_hold_close(body)
+    cash_p = to_paise(r.cash_received)
+    now = now_iso()
+    outcome = {"cash_received_paise": cash_p, "evidence_type": r.evidence_type, "evidence_reference": r.evidence_reference,
+               "reason": r.reason, "reviewer": admin["id"], "reviewed_at": now, "verified_by_system": False}
+    flt = {"id": order_id, "status": "cancelled", "payment_status": "cod_discrepancy", "cod_discrepancy.status": "open"}
+    if cash_p == 0:
+        sets = {"payment_status": "cod_pending", "updated_at": now, "cod_discrepancy.status": "closed_not_collected",
+                "cod_discrepancy.outcome": outcome}
+    else:
+        sets = {"payment_status": "paid", "updated_at": now, "paid_at": now, "cod_collected_paise": cash_p, "cod_expected_paise": cash_p,
+                "cod_collected_by": admin["id"], "cod_collected_role": "admin", "cod_collected_at": now,
+                "cod_collection": {"type": r.evidence_type, "reference": r.evidence_reference, "note": r.reason, "recorded_by": admin["id"],
+                                   "recorded_at": now, "verified_by_system": False, "expected_paise": cash_p, "collected_paise": cash_p,
+                                   "context": "cancelled_order_outcome"},
+                "cod_discrepancy.status": "closed_cash_received", "cod_discrepancy.outcome": outcome,
+                "refund_due_cancel": True}           # all of it is owed back: the obligation is written with the record
+        total_p = paise_of(o, "total_paise", "total")
+        if cash_p > total_p:
+            # E5 audit #3: cash above the order total is the customer's too; recorded as excess so the refund ceiling (and the
+            # one cancellation case) covers ALL of it - never capped at the total
+            sets["cod_excess_paise"] = cash_p - total_p
+    _cod_fault("cod_close_cancelled_before_claim", order_id=order_id)
+    claim = await db.orders.update_one(flt, {"$set": sets})
+    if claim.modified_count != 1:
+        raise HTTPException(status_code=409, detail="This COD hold was just closed or changed. Refresh and try again.")
+    _cod_fault("cod_close_cancelled_after_claim", order_id=order_id)
+    case = None
+    if cash_p > 0:
+        from returns_routes import settle_paid_cancellation
+        case = await settle_paid_cancellation(order_id, reason="Cash collected on a cancelled COD order")   # sweep re-runs it
+    await log_audit(admin, "cod_hold_closed_on_cancelled_order", "order", order_id, old_value=d,
+                    new_value={"outcome": "cash_received" if cash_p else "not_collected", "cash_received_paise": cash_p,
+                               "evidence_type": r.evidence_type, "evidence_reference": r.evidence_reference,
+                               "refund_case": (case or {}).get("number")}, request=request)
+    return {"ok": True, "outcome": "cash_received" if cash_p else "not_collected", "cash_received_paise": cash_p,
+            "refund_case": (case or {}).get("number")}
 
 
 @router.get("/admin/finance/system-integrity")

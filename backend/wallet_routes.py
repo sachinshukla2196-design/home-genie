@@ -243,23 +243,49 @@ async def request_withdrawal(body: WithdrawBody, request: Request, user: dict = 
 
 
 # ---------------- Notifications ----------------
+# V6-04: deleting a notification is a SOFT delete (`deleted_at`, the same pattern as the address book). The row stays because
+# several writers use an existing notification as their "already sent" marker (core.notify_order_vendors and stock alerts by
+# meta.dedupe, withdrawal_intents.finish_effects by meta.withdrawal_id): erasing it would make them send the notice again.
+# Every list and count a member sees filters on LIVE_NOTIFICATION. A member only ever touches rows with their own user_id.
+LIVE_NOTIFICATION = {"deleted_at": None}      # matches rows without the field (all rows written before V6-04) and null
+
+
+async def unread_notifications(user_id: str) -> int:
+    return await db.notifications.count_documents({"user_id": user_id, **LIVE_NOTIFICATION, "read": {"$ne": True}})
+
+
 @router.get("/notifications")
 async def notifications(user: dict = Depends(get_current_user)):
-    items = await db.notifications.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(100)
-    unread = sum(1 for n in items if not n.get("read"))
-    return {"items": items, "unread": unread}
+    items = await db.notifications.find({"user_id": user["id"], **LIVE_NOTIFICATION}, {"_id": 0}).sort("created_at", -1).to_list(100)
+    return {"items": items, "unread": await unread_notifications(user["id"])}
 
 
 @router.post("/notifications/{nid}/read")
 async def mark_read(nid: str, user: dict = Depends(get_current_user)):
-    await db.notifications.update_one({"id": nid, "user_id": user["id"]}, {"$set": {"read": True}})
+    await db.notifications.update_one({"id": nid, "user_id": user["id"], **LIVE_NOTIFICATION}, {"$set": {"read": True}})
     return {"ok": True}
 
 
 @router.post("/notifications/read-all")
 async def mark_all_read(user: dict = Depends(get_current_user)):
-    await db.notifications.update_many({"user_id": user["id"]}, {"$set": {"read": True}})
+    await db.notifications.update_many({"user_id": user["id"], **LIVE_NOTIFICATION}, {"$set": {"read": True}})
     return {"ok": True}
+
+
+@router.delete("/notifications/{nid}")
+async def delete_notification(nid: str, user: dict = Depends(get_current_user)):
+    """Removes one of the caller's OWN notifications from every list (soft delete). Idempotent: deleting an already-deleted
+    notification of yours succeeds again without changing it. Someone else's id, or an id that does not exist, gets the same
+    404, so the answer never reveals whether another account has that notification."""
+    now = now_iso()
+    r = await db.notifications.update_one({"id": nid, "user_id": user["id"], **LIVE_NOTIFICATION},
+                                          {"$set": {"deleted_at": now, "deleted_by": user["id"]}})
+    already = False
+    if r.matched_count != 1:
+        if not await db.notifications.find_one({"id": nid, "user_id": user["id"]}, {"_id": 1}):
+            raise HTTPException(status_code=404, detail="Notification not found.")
+        already = True                         # a retry or a second tab: the first delete already won
+    return {"ok": True, "id": nid, "deleted": True, "already_deleted": already, "unread": await unread_notifications(user["id"])}
 
 
 # ---------------- Dashboard ----------------
@@ -325,7 +351,7 @@ async def dashboard(user: dict = Depends(get_current_user)):
     team_sales = sum(c.get("amount", 0.0) for c in commissions
                      if c.get("type") in ("COMMISSION_REFERRAL", "COMMISSION_TEAM"))
     txns = await db.wallet_transactions.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(5)
-    notif = await db.notifications.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(5)
+    notif = await db.notifications.find({"user_id": user["id"], **LIVE_NOTIFICATION}, {"_id": 0}).sort("created_at", -1).to_list(5)
 
     # 7-day income series
     series = []

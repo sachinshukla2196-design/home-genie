@@ -13,6 +13,7 @@ import { Stagger, StaggerItem } from "@/components/motion";
 import { useAuth } from "@/context/AuthContext";
 import { useI18n } from "@/context/I18nContext";
 import { API, apiError } from "@/lib/api";
+import { checkImageFile, fitForServer, postImage, uploadErrorMessage } from "@/lib/imageUpload";
 
 const EMPTY = { sku: "", name: "", name_hi: "", description: "", description_hi: "", images: [""], mrp: 0, selling_price: 0, gst_percent: 5, hsn_code: "", stock: 0, category: "Household Essentials", is_active: true, options: [] };
 const PILLARS = ["Sarees", "Fashion Products", "Makeup, Beauty & Skincare", "Household Essentials"];   // the server validates against the same list
@@ -67,18 +68,18 @@ export default function AdminProducts() {
 
   const onImageFile = async (e) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) { toast.error("Only JPG, PNG or WebP images are allowed."); return; }
-    if (file.size > 5 * 1024 * 1024) { toast.error("Image too large. Please choose an image under 5MB."); return; }
+    e.target.value = "";
+    if (!file || imgUploading) return;
+    const problem = checkImageFile(file);
+    if (problem) { toast.error(problem); return; }
     setImgUploading(true);
     try {
-      const fd = new FormData();
-      fd.append("file", file);
-      const { data } = await API.post("/admin/uploads/product-image", fd);
+      // V6-01: shared upload helper - large images are made to fit the server, success only on a confirmed stored URL
+      const data = await postImage("/admin/uploads/product-image", await fitForServer(file));
       setForm((f) => ({ ...f, images: [data.url] }));
       toast.success("Image uploaded");
-    } catch (err) { toast.error(apiError(err)); }
-    finally { setImgUploading(false); e.target.value = ""; }
+    } catch (err) { toast.error(uploadErrorMessage(err)); }
+    finally { setImgUploading(false); }
   };
 
   const addBtn = <Button onClick={openNew} className="hg-btn h-11 rounded-full px-6" data-testid="admin-add-product"><Plus size={16} className="mr-1.5" /> {t("cta.getStarted")}</Button>;

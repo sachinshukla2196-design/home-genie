@@ -96,11 +96,98 @@ def _fault(point: str, **ctx):
 
 
 # ================================================================== refund cases
+# ---------------------------------------------------------------- Programme 03-E (E1): authoritative refund reservations
+# Every refund case reserves its amount on the ORDER document before it exists: `refund_holds` = [{key (the case source key),
+# amount_paise, kind, at}], guarded by `refund_hold_version` (compare-and-set). Invariant, enforced in that one conditional update:
+#     refunded_paise + sum(refund_holds) + new reservation  <=  refundable total (COD: the cash actually collected)
+# A booking turns a hold into refunded money in the same single-document update (shop_routes._reserve_refund). Closing a case
+# without a refund, or lowering its amount, releases / shrinks the hold AFTER the case changed (a crash in between leaves the
+# reservation too large, never too small); `sync_refund_holds` repairs that, and drops a hold whose case was never created
+# (the obligation markers that caused it re-open the case through the existing sweeps).
+HOLD_ORPHAN_SECONDS = 120
+
+
+def _holds_sum(o: dict) -> int:
+    return sum(int(h.get("amount_paise") or 0) for h in (o or {}).get("refund_holds") or [])
+
+
+async def reserve_refund_hold(order_id: str, key: str, amount_paise: int, kind: str) -> int:
+    """Reserve up to `amount_paise` of the order's refundable money for the case `key`. Returns the amount reserved (0 when
+    nothing is left). Idempotent per key; concurrency-safe (one winner per version; losers re-read and get what is left)."""
+    from cod_rules import refundable_total_paise
+    for _ in range(8):
+        o = await db.orders.find_one({"id": order_id}, {"_id": 0, "id": 1, "total_paise": 1, "total": 1, "payment_method": 1,
+                                                        "cod_collected_paise": 1, "cod_excess_paise": 1, "refunded_paise": 1,
+                                                        "refunded_amount": 1, "refund_holds": 1, "refund_hold_version": 1,
+                                                        "refund_event_ids": 1})
+        if not o:
+            return 0
+        held = next((h for h in o.get("refund_holds") or [] if h.get("key") == key), None)
+        if held:
+            return int(held["amount_paise"])
+        keys = {h.get("key") for h in o.get("refund_holds") or []}
+        booked = set(o.get("refund_event_ids") or [])
+        legacy = sum(c["amount_paise"] for c in await db.refund_cases.find(
+            {"order_id": order_id, "status": {"$in": OPEN_CASE_STATES}},
+            {"_id": 0, "amount_paise": 1, "source_key": 1, "confirming_reference": 1}).to_list(200)
+            if c.get("source_key") not in keys                 # open cases from before reservations existed still count ...
+            and f"{order_id}:refund:{c.get('confirming_reference')}" not in booked)   # ... unless already booked (E5 audit #5)
+        room = refundable_total_paise(o, paise_of(o, "total_paise", "total")) - paise_of(o, "refunded_paise", "refunded_amount") \
+            - _holds_sum(o) - legacy
+        amt = min(int(amount_paise), room)
+        if amt <= 0:
+            return 0
+        ver = o.get("refund_hold_version")
+        res = await db.orders.update_one(
+            {"id": order_id, "refund_holds.key": {"$ne": key},
+             **({"refund_hold_version": ver} if ver is not None else {"refund_hold_version": {"$exists": False}})},
+            {"$push": {"refund_holds": {"key": key, "amount_paise": amt, "kind": kind, "at": now_iso()}},
+             "$inc": {"refund_hold_version": 1}})
+        if res.modified_count == 1:
+            return amt
+    raise HTTPException(status_code=409, detail="Refunds on this order are changing right now. Please try again.")
+
+
+async def sync_refund_holds(order_id: str, dry_run: bool = False) -> int:
+    """Bring the order's reservations in line with its cases (idempotent; only ever releases or shrinks): an open case keeps a
+    hold of exactly its amount; a confirmed / resolved case keeps none; a hold whose case was never created is dropped after
+    HOLD_ORPHAN_SECONDS. Returns how many holds changed."""
+    o = await db.orders.find_one({"id": order_id}, {"_id": 0, "refund_holds": 1})
+    changed = 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=HOLD_ORPHAN_SECONDS)).isoformat()
+    for h in (o or {}).get("refund_holds") or []:
+        c = await db.refund_cases.find_one({"source_key": h["key"]}, {"_id": 0, "status": 1, "amount_paise": 1})
+        if c is None and (h.get("at") or "") >= cutoff:
+            continue                                       # its opener may still be creating the case
+        if dry_run:                                        # count only: would this hold be released / shrunk?
+            changed += 1 if (c is None or c["status"] not in OPEN_CASE_STATES or int(c["amount_paise"]) < int(h["amount_paise"])) else 0
+            continue
+        if c is None or c["status"] not in OPEN_CASE_STATES:
+            r = await db.orders.update_one({"id": order_id, "refund_holds.key": h["key"]},
+                                           {"$pull": {"refund_holds": {"key": h["key"]}}, "$inc": {"refund_hold_version": 1}})
+        elif int(c["amount_paise"]) < int(h["amount_paise"]):
+            r = await db.orders.update_one({"id": order_id, "refund_holds": {"$elemMatch": {"key": h["key"], "amount_paise": h["amount_paise"]}}},
+                                           {"$set": {"refund_holds.$.amount_paise": int(c["amount_paise"])}, "$inc": {"refund_hold_version": 1}})
+        else:
+            continue
+        changed += r.modified_count
+    return changed
+
+
 async def open_refund_case(order: dict, kind: str, amount_paise: int, reason: str, source_key: str, *, return_case_id: str = None,
                            vendor_id: str = None):
-    """Open (once per source_key) a refund case in `awaiting_review`. Returns (case, created)."""
+    """Open (once per source_key) a refund case in `awaiting_review`. Returns (case, created); (None, False) when nothing is left
+    to promise (Programme 03-E: the amount is first reserved on the order - see `reserve_refund_hold`)."""
     from money_guard import ensure as _money_guard          # Programme 01 (B-004): fail closed without the unique indexes
     await _money_guard("refunds")
+    existing = await db.refund_cases.find_one({"source_key": source_key}, {"_id": 0})
+    if existing:
+        return existing, False
+    await sync_refund_holds(order["id"])
+    amount_paise = await reserve_refund_hold(order["id"], source_key, amount_paise, kind)
+    if amount_paise <= 0:
+        return None, False
+    _fault("open_case_after_hold", order_id=order["id"], key=source_key)
     now = now_iso()
     case = {"id": new_id(), "number": await next_sequence("refund", "RFD", 6), "source_key": source_key, "order_id": order["id"],
             "order_number": order.get("order_number"), "user_id": order["user_id"], "kind": kind, "amount_paise": amount_paise,
@@ -196,6 +283,24 @@ async def settle_paid_cancellation(order_id: str, reason: str = "A paid order wa
     return case
 
 
+async def settle_cod_excess(order_id: str):
+    """Programme 03-E (owner-approved P03C-OD-02, option A): COD cash recorded above the amount legitimately due is owed back to
+    the customer: ONE refund case (`codexcess:<order>`, kind `cod_excess`) for `cod_excess_paise`, reserved like every case.
+    The marker `cod_excess_due` is written with the resolution; this clears it once the case exists (idempotent; the
+    obligation sweep re-runs it after a crash). No money moves: finance confirms the case with the usual two-person rule."""
+    o = await db.orders.find_one({"id": order_id}, {"_id": 0})
+    if not o or not o.get("cod_excess_due"):
+        return None
+    excess = int(o.get("cod_excess_paise") or 0)
+    case = await db.refund_cases.find_one({"source_key": f"codexcess:{order_id}"}, {"_id": 0})
+    if case is None and excess > 0 and o.get("payment_status") in PAID_STATES:
+        case, _ = await open_refund_case(o, "cod_excess", excess, "Cash collected above the amount due (returned to the customer)",
+                                         f"codexcess:{order_id}")
+    _fault("settle_excess_before_marker_clear", order_id=order_id)
+    await db.orders.update_one({"id": order_id, "cod_excess_due": True}, {"$unset": {"cod_excess_due": ""}})
+    return case
+
+
 async def settle_vendor_rejection(order_id: str, vendor_id: str):
     """G2 (owner-approved): a vendor rejected or cancelled its part of a PAID order. ONE refund case for that vendor's lines
     plus their GST share (`vreject:<order>:<vendor>`), capped by what is still refundable and not already promised; the
@@ -278,6 +383,22 @@ async def ensure_cases_for_flagged_orders(limit: int = 200, dry_run: bool = Fals
         return "updated"
     out["paid_cancellation"] = await run_sweep("refund_obligations_cancel", "orders", {"refund_due_cancel": True}, cancelled,
                                                batch=limit, dry_run=dry_run, max_seconds=max_seconds, projection={"_id": 0, "id": 1})
+
+    async def cod_excess(o, dry):
+        if dry:
+            return "eligible"
+        await settle_cod_excess(o["id"])
+        return "updated"
+    out["cod_excess"] = await run_sweep("refund_obligations_cod_excess", "orders", {"cod_excess_due": True}, cod_excess,
+                                        batch=limit, dry_run=dry_run, max_seconds=max_seconds, projection={"_id": 0, "id": 1})
+
+    async def holds(o, dry):
+        # Programme 03-E (E1): reservations left too large by an interrupted case change are released / shrunk (never grown)
+        if dry:
+            return "eligible" if await sync_refund_holds(o["id"], dry_run=True) else "skipped"
+        return "updated" if await sync_refund_holds(o["id"]) else "skipped"
+    out["refund_holds"] = await run_sweep("refund_holds_sync", "orders", {"refund_holds.0": {"$exists": True}}, holds,
+                                          batch=limit, dry_run=dry_run, max_seconds=max_seconds, projection={"_id": 0, "id": 1})
     return out
 
 
@@ -375,6 +496,13 @@ async def refund_case_action(case_id: str, body: RefundAction, request: Request,
     sets = {"status": target, "updated_at": now}
     if target == "initiated":
         order = await db.orders.find_one({"id": case["order_id"]}, {"_id": 0})
+        if (order or {}).get("payment_status") not in PAID_STATES:
+            # Programme 03-D (review F1): a refund case can exist before the order's money is recorded (e.g. a return on a COD
+            # order whose cash is not confirmed yet) - recording the obligation is unchanged. STARTING the refund (the maker step
+            # that leads to paying the customer) waits until the money is recorded, so cash the platform does not hold is never
+            # paid out. (Confirmation was already impossible: the booking needs money in.)
+            raise HTTPException(status_code=409, detail="This order's payment is not recorded yet (for cash on delivery: the cash "
+                                                        "collection is not confirmed), so this refund cannot be started yet.")
         room = await refundable_paise(order)
         amt = to_paise(body.amount) if body.amount is not None else case["amount_paise"]
         if amt <= 0 or amt > min(case["amount_paise"], room):
@@ -465,6 +593,8 @@ async def refund_case_action(case_id: str, body: RefundAction, request: Request,
     claim = await db.refund_cases.update_one({"id": case_id, "status": case["status"]}, update)
     if claim.modified_count != 1:
         raise HTTPException(status_code=409, detail="This refund case was just updated. Refresh and try again.")
+    _fault("case_action_before_hold_sync", case_id=case_id)
+    await sync_refund_holds(case["order_id"])     # Programme 03-E: a lowered / closed / booked case releases its reservation
     if target == "confirmed":
         if case.get("return_case_id"):
             await _return_refunded(case["return_case_id"])
@@ -816,10 +946,11 @@ async def _complete_inspection(rc: dict, actor_id: str):
         order = await db.orders.find_one({"id": rc["order_id"]}, {"_id": 0})
         amount = min(rc.get("suggested_refund_paise", 0), await refundable_paise(order))
         if amount > 0:
-            await open_refund_case(order, "return", amount, f"Return {rc['number']} inspected", f"return:{rc['id']}",
-                                   return_case_id=rc["id"], vendor_id=rc["vendor_id"])
-            await db.return_cases.update_one({"id": rc["id"], "status": "inspected"}, {"$set": {"status": "refund_pending", "updated_at": now_iso()},
-                                             "$push": {"events": {"status": "refund_pending", "at": now_iso(), "by": "system", "note": "Refund case opened"}}})
+            case, _ = await open_refund_case(order, "return", amount, f"Return {rc['number']} inspected", f"return:{rc['id']}",
+                                             return_case_id=rc["id"], vendor_id=rc["vendor_id"])
+            if case is not None:   # Programme 03-E: None = other open cases already promise everything refundable
+                await db.return_cases.update_one({"id": rc["id"], "status": "inspected"}, {"$set": {"status": "refund_pending", "updated_at": now_iso()},
+                                                 "$push": {"events": {"status": "refund_pending", "at": now_iso(), "by": "system", "note": "Refund case opened"}}})
     else:
         await db.return_cases.update_one({"id": rc["id"], "status": "inspected"}, {"$set": {"status": "replacement_due", "updated_at": now_iso()},
                                          "$push": {"events": {"status": "replacement_due", "at": now_iso(), "by": "system", "note": "Replacement due"}}})

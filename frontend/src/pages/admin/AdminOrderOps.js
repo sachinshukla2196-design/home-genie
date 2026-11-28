@@ -104,7 +104,12 @@ export function AdminOrderDetail() {
   useEffect(() => { load(); }, [load]);
   const changeStatus = async () => {
     setBusy(true);
-    try { await API.put(`/admin/orders/${id}/status`, { status: st, reason }); toast.success("Status changed and recorded."); setSt(""); setReason(""); load(); }
+    try {
+      const { data } = await API.put(`/admin/orders/${id}/status`, { status: st, reason });
+      toast.success("Status changed and recorded.");
+      if (data?.cod_hold_open) toast.warning(data.cod_hold_open.message, { duration: 12000 });   // P03-D: cash reported on a held COD order
+      setSt(""); setReason(""); load();
+    }
     catch (e) { toast.error(apiError(e)); } finally { setBusy(false); }
   };
   if (!d) return <Loader2 className="animate-spin text-muted2" />;

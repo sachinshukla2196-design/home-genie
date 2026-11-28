@@ -1,7 +1,8 @@
 import React, { useEffect, useState, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
-import { Copy, Ticket, Plus, KeyRound, X, Ban, Trash2, Pencil, Wallet, Users, Search, UserPlus } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { KeyRound, X, Users, Search, UserPlus } from "lucide-react";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
@@ -10,15 +11,14 @@ import { PageHeader, SectionCard } from "@/components/PageHeader";
 import { useI18n } from "@/context/I18nContext";
 import { useAuth } from "@/context/AuthContext";
 import { API, apiError } from "@/lib/api";
+import { UserActionsMenu } from "@/components/UserActionsMenu";
 
 export default function AdminUsers() {
   const { t } = useI18n();
   const [users, setUsers] = useState(null);
   const [filter, setFilter] = useState("");
-  const [codes, setCodes] = useState([]);
   const [reqs, setReqs] = useState([]);
   const [pwReqs, setPwReqs] = useState([]);
-  const [genLoading, setGenLoading] = useState(false);
   const [pwResult, setPwResult] = useState(null); // {full_name, distributor_id, message} — the password itself is never shown
   const [resetTarget, setResetTarget] = useState(null); // {id, full_name, distributor_id, reqId?}
   const [resetForm, setResetForm] = useState({ temporary_password: "", reason: "" });
@@ -28,6 +28,7 @@ export default function AdminUsers() {
   const [creditUser, setCreditUser] = useState(null);
   const [creditForm, setCreditForm] = useState({ amount: "", reason: "" });
   const { user: me } = useAuth();
+  const nav = useNavigate();
   const canReset = ["super_admin", "admin"].includes(me?.role);       // decision 10; the server enforces it
   const [contactChanges, setContactChanges] = useState([]);
   const loadContactChanges = () => API.get("/admin/contact-changes").then(({ data }) => setContactChanges(data)).catch(() => {});
@@ -46,7 +47,6 @@ export default function AdminUsers() {
 
   useEffect(() => {
     API.get("/admin/users").then(({ data }) => setUsers(data)).catch(() => setUsers([]));
-    API.get("/admin/referral-codes").then(({ data }) => setCodes(data)).catch(() => {});
     API.get("/admin/registration-requests").then(({ data }) => setReqs(data)).catch(() => {});
     API.get("/admin/password-reset-requests").then(({ data }) => setPwReqs(data)).catch(() => {});
   }, []);
@@ -104,25 +104,8 @@ export default function AdminUsers() {
     } catch (e) { toast.error(apiError(e)); } finally { setBusyId(null); }
   };
 
-  const generate = async () => {
-    setGenLoading(true);
-    try {
-      const { data } = await API.post("/admin/referral-codes");
-      setCodes((c) => [data, ...c]);
-      toast.success(`Referral code ${data.code} generated`);
-    } catch (e) { toast.error(apiError(e)); } finally { setGenLoading(false); }
-  };
-
-  const copy = (text) => { navigator.clipboard?.writeText(text); toast.success(`Copied ${text}`); };
-
-  const deleteCode = async (code) => {
-    if (!window.confirm(`Delete reference code ${code}?`)) return;
-    try {
-      await API.delete(`/admin/referral-codes/${code}`);
-      setCodes((cs) => cs.filter((x) => x.code !== code));
-      toast.success("Reference code deleted");
-    } catch (e) { toast.error(apiError(e)); }
-  };
+  // V6-05: the referral-code generator was removed from this page (owner request). Only the UI went: the /admin/referral-codes
+  // API, existing codes, the master code and sign-up / referral attribution are unchanged.
 
   const resetPw = (u) => openReset({ id: u.id, full_name: u.full_name, distributor_id: u.distributor_id });
 
@@ -147,6 +130,11 @@ export default function AdminUsers() {
     } catch (e) { toast.error(apiError(e)); } finally { setBusyId(null); }
   };
 
+  // V6-06: one Actions menu per row; each entry runs the same function the separate buttons ran (same confirmations, dialogs,
+  // validation and request keys). The approve entry opens the existing activation review (qualifying-order evidence).
+  const rowHandlers = { approve: () => nav("/admin/activations"), edit: openEdit, resetPassword: resetPw, credit: openCredit,
+    block: toggleBlock, unblock: toggleBlock, delete: deleteUser };
+
   const filtered = useMemo(
     () => (users || []).filter((u) => !filter || u.full_name?.toLowerCase().includes(filter.toLowerCase()) || u.distributor_id?.toLowerCase().includes(filter.toLowerCase()) || u.email?.toLowerCase().includes(filter.toLowerCase())),
     [users, filter]
@@ -165,7 +153,6 @@ export default function AdminUsers() {
   const ROW = "border-t border-brand-50 transition-colors hover:bg-brand-50/60";
   const pillBtn = "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50";
   const outlineBtn = `${pillBtn} border border-brand-50 text-ink hover:bg-brand-50`;
-  const goldBtn = `${pillBtn} border border-hg-gold/40 text-hg-gold hover:bg-hg-gold/10`;
   const dangerBtn = `${pillBtn} border border-danger/40 text-danger hover:bg-danger/10`;
   const primaryBtn = `${pillBtn} hg-btn text-white`;
 
@@ -259,72 +246,32 @@ export default function AdminUsers() {
         </div>
       </SectionCard>
 
-      {/* Referral code generator */}
-      <SectionCard testid="referral-code-card">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <span className="hg-icon-chip !h-10 !w-10 shrink-0 !rounded-xl"><Ticket size={20} /></span>
-            <div className="min-w-0">
-              <h3 className="font-display text-lg font-semibold text-ink">Referral Codes</h3>
-              <p className="text-sm text-muted2">Generate a code and share it to onboard new HomeGenies.</p>
-            </div>
-          </div>
-          <Button onClick={generate} disabled={genLoading} className="hg-btn h-11 rounded-full px-6" data-testid="generate-referral-code-btn">
-            <Plus size={16} className="mr-1.5" /> {genLoading ? "Generating…" : "Generate Code"}
-          </Button>
-        </div>
-        {codes.length > 0 && (
-          <div className="mt-5 flex flex-wrap gap-2">
-            {codes.slice(0, 12).map((c) => (
-              <div key={c.code} className="group inline-flex max-w-full items-center gap-2 rounded-full bg-hg-violet/10 px-3 py-1.5 text-sm font-medium text-hg-lavender ring-1 ring-hg-lavender/20" data-testid={`referral-code-${c.code}`}>
-                <button onClick={() => copy(c.code)} className="inline-flex min-w-0 items-center gap-2" title="Copy code" aria-label={`Copy ${c.code}`}>
-                  <span className="truncate font-mono">{c.code}{c.is_master ? " ★" : ""}</span>
-                  <span className="shrink-0 text-[11px] text-muted2">· {c.uses || 0} used</span>
-                  <Copy size={13} className="shrink-0 opacity-60 group-hover:opacity-100" />
-                </button>
-                {!c.is_master && (
-                  <button onClick={() => deleteCode(c.code)} className="shrink-0 text-danger/70 transition-colors hover:text-danger" title="Delete code" aria-label={`Delete ${c.code}`} data-testid={`delete-referral-code-${c.code}`}>
-                    <Trash2 size={13} />
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </SectionCard>
-
       <div className="hg-card overflow-hidden">
         <div className="overflow-x-auto">
-        <table className="w-full min-w-[1080px] text-sm">
-          <thead><tr className="text-left text-xs uppercase tracking-wide text-muted2"><th className={TH}>ID</th><th className={TH}>{t("common.name")}</th><th className={TH}>{t("auth.email")}</th><th className={TH}>{t("common.status")}</th><th className={TH}>Referred by</th><th className={TH}>Verification</th><th className={TH}>Joined</th><th className={TH}>Action</th></tr></thead>
+        <table className="w-full text-sm" data-testid="admin-users-table">
+          <thead><tr className="text-left text-xs uppercase tracking-wide text-muted2">
+            <th className={TH}>ID</th><th className={TH}>{t("common.name")}</th><th className={`${TH} hidden lg:table-cell`}>{t("auth.email")}</th>
+            <th className={`${TH} hidden sm:table-cell`}>{t("common.status")}</th><th className={`${TH} hidden xl:table-cell`}>Referred by</th>
+            <th className={`${TH} hidden lg:table-cell`}>Verification</th><th className={`${TH} hidden md:table-cell`}>Joined</th>
+            <th className={`${TH} w-14 text-right`}><span className="sr-only sm:not-sr-only">Actions</span></th>
+          </tr></thead>
           <tbody>
+            {filtered.length === 0 && <tr className="border-t border-brand-50"><td colSpan={8} className="px-4 py-8 text-center text-muted2">No users found.</td></tr>}
             {filtered.map((u) => (
               <tr key={u.id} className={ROW} data-testid={`admin-user-${u.distributor_id}`}>
-                <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-hg-lavender">{u.distributor_id}</td>
-                <td className="px-4 py-3 text-ink">{u.full_name}</td>
-                <td className="max-w-[220px] truncate px-4 py-3 text-muted2">{u.email}</td>
-                <td className="px-4 py-3"><div className="flex items-center gap-1.5"><StatusBadge status={u.status} size="sm" />{u.blocked && <span className="rounded-full bg-danger/10 px-2.5 py-0.5 text-[11px] font-semibold text-danger ring-1 ring-danger/25" data-testid={`blocked-badge-${u.distributor_id}`}>Blocked</span>}</div></td>
-                <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-muted2">{u.sponsor_id || "—"}</td>
-                <td className="px-4 py-3">{u.kyc_status ? <span className="whitespace-nowrap rounded-full bg-hg-violet/10 px-2.5 py-0.5 text-xs font-medium capitalize text-muted2 ring-1 ring-brand-50">{(u.kyc_status || "").replace("_", " ")}</span> : <span className="text-muted2">—</span>}</td>
-                <td className="whitespace-nowrap px-4 py-3 tabular-nums text-muted2">{(u.created_at || "").slice(0, 10)}</td>
-                <td className="px-4 py-3">
-                  <div className="flex flex-wrap gap-2">
-                    <button onClick={() => openEdit(u)} disabled={busyId === u.id} className={outlineBtn} data-testid={`edit-user-${u.distributor_id}`}>
-                      <Pencil size={13} /> Edit
-                    </button>
-                    {canReset && <button onClick={() => resetPw(u)} disabled={busyId === u.id} className={outlineBtn} data-testid={`reset-pw-${u.distributor_id}`}>
-                      <KeyRound size={13} /> {busyId === u.id ? "…" : "Reset Password"}
-                    </button>}
-                    <button onClick={() => openCredit(u)} disabled={busyId === u.id} className={goldBtn} data-testid={`credit-user-${u.distributor_id}`}>
-                      <Wallet size={13} /> Credit ₹
-                    </button>
-                    <button onClick={() => toggleBlock(u)} disabled={busyId === u.id} className={u.blocked ? outlineBtn : goldBtn} data-testid={`block-toggle-${u.distributor_id}`}>
-                      <Ban size={13} /> {u.blocked ? "Unblock" : "Block"}
-                    </button>
-                    <button onClick={() => deleteUser(u)} disabled={busyId === u.id} className={dangerBtn} data-testid={`delete-user-${u.distributor_id}`}>
-                      <Trash2 size={13} /> Delete
-                    </button>
-                  </div>
+                <td className="whitespace-nowrap px-3 py-3 font-mono text-xs font-medium text-hg-lavender sm:px-4 sm:text-sm">{u.distributor_id}</td>
+                <td className="min-w-0 px-3 py-3 text-ink sm:px-4">
+                  <div className="break-words">{u.full_name}</div>
+                  {u.email && <div className="max-w-[14rem] truncate text-xs text-muted2 lg:hidden">{u.email}</div>}
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 sm:hidden"><StatusBadge status={u.status} size="sm" />{u.blocked && <span className="rounded-full bg-danger/10 px-2.5 py-0.5 text-[11px] font-semibold text-danger ring-1 ring-danger/25">Blocked</span>}</div>
+                </td>
+                <td className="hidden max-w-[220px] truncate px-4 py-3 text-muted2 lg:table-cell">{u.email}</td>
+                <td className="hidden px-4 py-3 sm:table-cell"><div className="flex flex-wrap items-center gap-1.5"><StatusBadge status={u.status} size="sm" />{u.blocked && <span className="rounded-full bg-danger/10 px-2.5 py-0.5 text-[11px] font-semibold text-danger ring-1 ring-danger/25" data-testid={`blocked-badge-${u.distributor_id}`}>Blocked</span>}</div></td>
+                <td className="hidden whitespace-nowrap px-4 py-3 font-mono text-xs text-muted2 xl:table-cell">{u.sponsor_id || "—"}</td>
+                <td className="hidden px-4 py-3 lg:table-cell">{u.kyc_status ? <span className="whitespace-nowrap rounded-full bg-hg-violet/10 px-2.5 py-0.5 text-xs font-medium capitalize text-muted2 ring-1 ring-brand-50">{(u.kyc_status || "").replace("_", " ")}</span> : <span className="text-muted2">—</span>}</td>
+                <td className="hidden whitespace-nowrap px-4 py-3 tabular-nums text-muted2 md:table-cell">{(u.created_at || "").slice(0, 10)}</td>
+                <td className="px-3 py-3 text-right sm:px-4">
+                  <UserActionsMenu user={u} me={me} busy={busyId === u.id} handlers={rowHandlers} />
                 </td>
               </tr>
             ))}

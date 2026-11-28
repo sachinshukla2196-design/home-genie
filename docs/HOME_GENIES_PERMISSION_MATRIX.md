@@ -236,3 +236,21 @@ Uncommitted; not deployed. Evidence: `HOME_GENIES_PROGRAMME_03_ENGINEERING_REPOR
 Customer cancellation, admin status change and the payment paths keep their guards. Two claims became stricter (conditional on the
 payment state read): a cancellation racing a payment now gets 409 "refresh and retry" instead of cancelling a paid order without its
 refund obligation. The reconciliation `liabilities` domain is under the existing finance-only endpoint.
+
+## 12. Programme 03-C (2026-11-28) — no permission changed
+COD collection stays `admin` / `super_admin` (D-03 open), hold resolution stays finance (`require_finance`) with maker ≠ checker,
+the attributed HomeGenie is still refused, and admin cancellation keeps its roles. Behaviour on races only: a collection, hold or
+resolution that meets a cancelled order (or one whose vendor split changed) is refused at the write (409) and the refusal is audited;
+a vendor rejection racing a payment gets 409 and is retried. The reconciliation `cod` domain is under the existing finance-only endpoint.
+
+## 13. Programme 03-D (2026-11-28) — no permission changed
+The status change keeps its roles; it now refuses `refunded` on unpaid orders for every role (a data-integrity rule, not a
+permission). The Refund action's "also cancel" option still lets `accounts_admin` cancel a paid order — recorded (P03D-F6b) for the
+owner, not changed. New reconciliation checks are under the existing finance-only endpoint.
+
+## 14. Programme 03-E and V6 corrections (2026-11-28) — no role changed
+New endpoints follow existing role sets: COD cancelled-hold close and `confirm_excess` → finance (`require_finance`, reviewer ≠ reporter);
+reconciliation screen → finance roles (mirrors `FINANCE_ROLES`). Notification delete → the owner of the notification only. Vendor
+staff permission adjustments → the vendor owner (or a staff member within their own permissions); owner-only areas never grantable;
+enforced at save and at action time. Admin users actions menu keeps every previous condition. `GET /admin/users` no longer returns photos.
+

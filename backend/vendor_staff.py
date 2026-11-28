@@ -172,6 +172,83 @@ def validate_role(role: str, custom: Optional[list]) -> list:
     return permissions_for(role, custom)
 
 
+# V6-03: per-member adjustments to a ready-made role. The member record keeps `role`, the owner's `extra_permissions` /
+# `removed_permissions` (intent, for the screen and the audit trail) and `permissions`: the resolved set, which is the ONLY thing
+# authorize_staff / member_can enforce. A member saved without adjustments stores exactly what it always did (the preset list,
+# legacy coarse names included), so every existing member and role behaves as before.
+MAX_ADJUSTMENTS = 40
+
+
+def role_defaults(role: str) -> set:
+    """The fine-grained permissions a ready-made role grants by default (legacy coarse names expanded). Empty for `custom`."""
+    if role not in PRESETS:
+        return set()
+    return {p for p in effective_permissions(PRESETS[role]) if p in PERMISSION_INFO}
+
+
+def grantable_permissions(granter: dict) -> set:
+    """What `granter` may hand to someone else. The vendor owner: every permission in the catalogue (the catalogue holds no
+    team, profile, bank, document or payout control, so those can never be granted). A staff member: at most their own
+    permissions (defence in depth: staff are refused the team endpoints anyway). Anyone else: nothing."""
+    member = granter.get("_member")
+    if member is not None:
+        return {p for p in effective_permissions(member.get("permissions")) if p in PERMISSION_INFO}
+    if granter.get("role") == "vendor":
+        return set(PERMISSION_INFO)
+    return set()
+
+
+def resolve_access(role: str, custom: Optional[list] = None, extra: Optional[list] = None, removed: Optional[list] = None,
+                   granter: Optional[dict] = None) -> dict:
+    """Server-side validation of a role assignment. Returns {"permissions", "extra_permissions", "removed_permissions"}.
+
+    400: unknown role or permission, adjustments on a custom role, removing what the role does not grant, the same permission
+    both added and removed, nothing left. 403: a permission the granting user may not grant."""
+    extra, removed, custom = list(extra or []), list(removed or []), list(custom or [])
+    if len(extra) > MAX_ADJUSTMENTS or len(removed) > MAX_ADJUSTMENTS:
+        raise HTTPException(status_code=400, detail="Too many permission changes in one request.")
+    if role == "custom":
+        if extra or removed:
+            raise HTTPException(status_code=400, detail="A custom role is chosen permission by permission; it has no defaults to add to or remove.")
+        perms = validate_role(role, custom)
+        adds, drops = [], []
+    else:
+        if role not in PRESETS:
+            raise HTTPException(status_code=400, detail="Choose a role from the list.")
+        if custom:
+            raise HTTPException(status_code=400, detail="A ready-made role sets its own permissions. Use additional or removed permissions to adjust it.")
+        if any(p not in PERMISSION_INFO for p in extra + removed):
+            raise HTTPException(status_code=400, detail="Choose permissions from the list.")
+        if set(extra) & set(removed):
+            raise HTTPException(status_code=400, detail="A permission cannot be both added and removed.")
+        defaults = role_defaults(role)
+        if any(p not in defaults for p in removed):
+            raise HTTPException(status_code=400, detail="You can only remove permissions this role grants by default.")
+        adds, drops = sorted(set(extra) - defaults), sorted(set(removed))
+        if not adds and not drops:
+            perms = permissions_for(role)                    # unchanged: exactly what this role has always stored
+        else:
+            perms = sorted((defaults | set(adds)) - set(drops))
+            if not perms:
+                raise HTTPException(status_code=400, detail="Leave this person at least one permission, or revoke their access instead.")
+    if granter is not None:
+        beyond = {p for p in effective_permissions(perms) if p in PERMISSION_INFO} - grantable_permissions(granter)
+        if beyond:
+            raise HTTPException(status_code=403, detail="You cannot grant permissions beyond your own access.")
+    return {"permissions": perms, "extra_permissions": adds, "removed_permissions": drops}
+
+
+def access_breakdown(role: str, stored: Optional[list]) -> dict:
+    """How the ENFORCED permissions of a member compare with the role's defaults (for the owner's screen). Derived from what is
+    stored and enforced, so it is true for legacy members too (who never had adjustments)."""
+    eff = {p for p in effective_permissions(stored) if p in PERMISSION_INFO}
+    if role not in PRESETS:                  # custom (or unknown): chosen one by one, nothing to compare with
+        return {"effective_permissions": sorted(eff), "role_defaults": [], "extra_permissions": [], "removed_permissions": []}
+    defaults = role_defaults(role)
+    return {"effective_permissions": sorted(eff), "role_defaults": sorted(defaults),
+            "extra_permissions": sorted(eff - defaults), "removed_permissions": sorted(defaults - eff)}
+
+
 def new_invite_token() -> tuple:
     """(token shown once to the owner, sha256 stored) and the expiry."""
     token = secrets.token_urlsafe(32)

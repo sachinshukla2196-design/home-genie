@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useI18n } from "@/context/I18nContext";
 import { API, apiError } from "@/lib/api";
+import { fitForServer, postImage, uploadErrorMessage } from "@/lib/imageUpload";
 
 const ALLOWED = ["image/jpeg", "image/png", "image/webp"];
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -40,38 +41,44 @@ export function ImageInput({ value, onChange, max = 8, testid = "images", admin 
   const [link, setLink] = useState("");
   const [progress, setProgress] = useState(null);
   const file = useRef(null);
-  const add = (u) => { const v = u.trim(); if (v && !value.includes(v) && value.length < max) onChange([...value, v]); };
+  const latest = useRef(value);          // V6-01: an upload finishes later - add to the CURRENT list, not the one from when it started
+  latest.current = value;
+  const add = (u) => {
+    const cur = latest.current; const v = (u || "").trim();
+    if (!v || cur.includes(v) || cur.length >= max) return false;
+    latest.current = [...cur, v]; onChange(latest.current); return true;
+  };
   const move = (i, d) => { const a = [...value]; const j = i + d; if (j < 0 || j >= a.length) return; [a[i], a[j]] = [a[j], a[i]]; onChange(a); };
 
   const pick = async (e) => {
     const f = e.target.files && e.target.files[0];
     e.target.value = "";
-    if (!f) return;
+    if (!f || progress !== null) return;           // one upload at a time
     if (!ALLOWED.includes(f.type)) { toast.error(t("vx.img.type")); return; }
     if (f.size > MAX_BYTES) { toast.error(t("vx.img.size")); return; }
     setProgress(0);
+    let serverUpload = false;
     try {
+      let url;
       if (admin) {
-        let url;
         const { data: sig } = await API.post("/admin/uploads/sign", { kind });
         if (sig.configured) {
           url = await uploadSigned(f, sig, setProgress);
         } else {
-          const fd = new FormData();                    // direct upload not configured: the server validates and stores it
-          fd.append("file", f);
-          const { data } = await API.post(`/admin/uploads/image?kind=${encodeURIComponent(kind)}`, fd,
-            { onUploadProgress: (e) => e.total && setProgress(Math.round((e.loaded / e.total) * 100)) });
-          url = data.url;
+          serverUpload = true;                      // direct upload not configured: the server validates and stores it
+          url = (await postImage(`/admin/uploads/image?kind=${encodeURIComponent(kind)}`, await fitForServer(f), { onProgress: setProgress })).url;
         }
-        add(url);
       } else {
         const { data: sig } = await API.post("/vendor/uploads/sign", { kind: "product" });
-        add(await uploadSigned(f, sig, setProgress));
+        url = await uploadSigned(f, sig, setProgress);
       }
+      add(url);
       toast.success(t("vx.img.uploaded"));
     } catch (err) {
       const status = err?.response?.status;
-      toast.error(status === 503 ? t("vx.img.notConfigured") : status === 429 ? t("vx.img.tooMany") : (apiError(err) || t("vx.img.failed")));
+      // the server upload explains itself (e.g. "Image storage is not configured"); the vendor sign answer keeps its translation
+      if (serverUpload) toast.error(uploadErrorMessage(err));
+      else toast.error(status === 503 ? t("vx.img.notConfigured") : status === 429 ? t("vx.img.tooMany") : (apiError(err) || t("vx.img.failed")));
     } finally { setProgress(null); }
   };
 

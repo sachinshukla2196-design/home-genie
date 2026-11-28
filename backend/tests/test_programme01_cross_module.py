@@ -35,7 +35,7 @@ import returns_routes  # noqa: E402
 import shop_routes  # noqa: E402
 import stock  # noqa: E402
 from commission import release_due_points  # noqa: E402
-from core import db  # noqa: E402
+from core import db, now_iso, new_id  # noqa: E402
 from eligibility import payout_block  # noqa: E402
 from p01_harness import World, seed_world, hdr  # noqa: E402
 
@@ -178,7 +178,14 @@ def test_06_refund_rejected_at_booking(w):
     pa = w.product("va", 1000, stock=START)
     o = w.paid_order([(pa, 1)])
     x, _ = w.run(lambda: returns_routes.open_refund_case(_ORD_SET(o), "goodwill", 80000, "x", "x6a:" + o["id"]))
-    y, _ = w.run(lambda: returns_routes.open_refund_case(_ORD[o["id"]], "goodwill", 50000, "y", "x6b:" + o["id"]))
+    # Programme 03-E: opening a case can no longer over-promise, so the over-promised case is seeded as a pre-03-E record
+    oo = _ORD[o["id"]]
+    y = {"id": new_id(), "number": "RFD-LEGACY-X6B", "source_key": "x6b:" + o["id"], "order_id": o["id"], "order_number": oo.get("order_number"),
+         "user_id": oo["user_id"], "kind": "goodwill", "amount_paise": 50000, "currency": "INR", "status": "awaiting_review",
+         "reason": "y", "return_case_id": None, "vendor_id": None, "method": "", "reference": "",
+         "events": [{"status": "awaiting_review", "at": now_iso(), "by": "system", "note": "legacy record"}],
+         "created_at": now_iso(), "updated_at": now_iso()}
+    w.run(lambda: db.refund_cases.insert_one(dict(y)))
     for c in (x, y):
         assert w.act("adm", c["id"], "initiate").status_code == 200
     assert w.confirm("fin2", y["id"], "UTR-X6Y-" + o["id"][:6]).status_code == 200

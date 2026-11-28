@@ -15,6 +15,9 @@ One report across every money domain, built from the existing per-domain checks 
                refund owed but the order is active or earned revenue; duplicated / orphaned refund liabilities; one gateway
                payment or bank reference used for more than one order - each issue with severity, ids, amount, gateway, reason,
                detection time and a remediation category
+  cod          (Programme 03-C) COD collections vs cancellation, the amount due, the vendor ledger and the audit trail; holds
+               left open on cancelled orders (each issue: severity, order, collection reference, vendors, paise, state, reason,
+               detection time, remediation)
 
 Nothing here writes: only find / count / aggregate / distinct, and the repair sweeps in DRY-RUN mode (which write nothing).
 Every domain is isolated: one failing check is reported as `error` and never hides the others. Reports carry record ids, order
@@ -130,7 +133,8 @@ async def vendor_ledger() -> dict:
 async def refunds() -> dict:
     from returns_routes import ensure_cases_for_flagged_orders
     dry = await ensure_cases_for_flagged_orders(dry_run=True, max_seconds=20)       # per obligation kind, dry run (writes nothing)
-    missing = sum(int((r or {}).get("eligible", 0)) for r in dry.values())
+    missing = sum(int((r or {}).get("eligible", 0)) for k, r in dry.items() if k != "refund_holds")
+    holds_out_of_sync = int((dry.get("refund_holds") or {}).get("eligible", 0))      # Programme 03-E: reservations to release
     # P03-A15: money in on a cancelled order with NO obligation marker and NO case is invisible to the marker-driven sweep
     # (audit P03-A01 customer cancel, P03-A02 late payment crash, P03-A03 COD resolve after cancel). Reported, never repaired here.
     unmarked = []
@@ -142,8 +146,9 @@ async def refunds() -> dict:
     states = {s: await db.refund_cases.count_documents({"status": s})
               for s in ("awaiting_review", "initiated", "confirmed", "failed", "resolved")}
     return _domain({"obligations_without_case": missing, "unrecorded_cancelled_money": len(unmarked), "cases_failed": states["failed"],
+                    "refund_holds_out_of_sync": holds_out_of_sync,
                     **{f"cases_{k}": v for k, v in states.items() if k != "failed"}}, unmarked,
-                   ("obligations_without_case", "unrecorded_cancelled_money", "cases_failed"))
+                   ("obligations_without_case", "unrecorded_cancelled_money", "cases_failed", "refund_holds_out_of_sync"))
 
 
 async def commissions() -> dict:
@@ -236,7 +241,8 @@ async def liabilities() -> dict:
                     "amounts": {"$push": "$amount_paise"}, "states": {"$push": "$status"}}}]).to_list(None)
     for g in per_order:
         o = await db.orders.find_one({"id": g["_id"]}, {"_id": 0, "id": 1, "order_number": 1, "payment_status": 1, "total_paise": 1,
-                                                        "total": 1, "paid_session_id": 1, "refunded_paise": 1, "refunded_amount": 1})
+                                                        "total": 1, "paid_session_id": 1, "refunded_paise": 1, "refunded_amount": 1,
+                                                        "payment_method": 1, "cod_collected_paise": 1, "cod_excess_paise": 1})
         if not o or o.get("payment_status") not in MONEY_IN:
             c["orphan_liability"] += 1
             issues.append(_issue("medium", "liability_without_money_in", "finance_review", o or {"id": g["_id"]},
@@ -248,7 +254,8 @@ async def liabilities() -> dict:
             issues.append(_issue("high", "more_than_one_order_level_liability", "finance_review_duplicate", o, liability=",".join(g["ids"]),
                                  amount=g["total"]))
         open_total = sum(a for a, st in zip(g["amounts"], g["states"]) if st in ("awaiting_review", "initiated", "failed"))
-        remaining = paise_of(o, "total_paise", "total") - paise_of(o, "refunded_paise", "refunded_amount")
+        from cod_rules import refundable_total_paise as _rt      # Programme 03-D (review F5): COD - what was actually collected
+        remaining = _rt(o, paise_of(o, "total_paise", "total")) - paise_of(o, "refunded_paise", "refunded_amount")
         if open_total > remaining:            # open promises beyond the money still held (confirmed refunds already reduced it)
             c["liabilities_exceed_money_in"] += 1
             issues.append(_issue("high", "liabilities_exceed_money_in", "finance_review_duplicate", o, liability=",".join(g["ids"]),
@@ -263,14 +270,240 @@ async def liabilities() -> dict:
             c["duplicate_payment_reference"] += 1
             issues.append(_issue("high", f"{field}_used_for_more_than_one_order", "finance_review",
                                  {"id": ",".join(sorted(x for x in d["orders"] if x))}))
+    # 6. Programme 03-D (P03C-R04): a refund shown without money behind it
+    c.update({"order_marked_refunded_without_refund": 0, "refund_recorded_without_money_in": 0, "refund_exceeds_money_in": 0})
+    from cod_rules import refundable_total_paise
+    async for o in db.orders.find({"$or": [{"status": "refunded"}, {"payment_status": {"$in": ["refunded", "partially_refunded"]}},
+                                           {"refunded_paise": {"$gt": 0}}]},
+                                  {"_id": 0, "id": 1, "order_number": 1, "status": 1, "payment_status": 1, "payment_method": 1, "paid_at": 1,
+                                   "paid_session_id": 1, "cod_collected_paise": 1, "cod_collection": 1, "cod_excess_paise": 1, "refunded_paise": 1, "refunded_amount": 1,
+                                   "total_paise": 1, "total": 1, "stock_reserved": 1, "items": 1}):
+        refunded = paise_of(o, "refunded_paise", "refunded_amount")
+        cod = o.get("payment_method") == "cod"
+        money_in = (isinstance(o.get("cod_collected_paise"), int) or bool(o.get("cod_collection")) or bool(o.get("paid_at"))) if cod \
+            else bool(o.get("paid_at") or o.get("paid_session_id"))       # (legacy COD confirmations carry paid_at only)
+        if o.get("status") == "refunded" and o.get("payment_status") != "refunded":
+            c["order_marked_refunded_without_refund"] += 1
+            i = _issue("high", "order_marked_refunded_without_refund", "finance_review_status", o, amount=refunded)
+            i["detected_state"] = {"status": o.get("status"), "payment_status": o.get("payment_status"), "payment_method": o.get("payment_method"),
+                                   "stock_still_reserved": bool(o.get("stock_reserved")) and any(li.get("stock_released") is not True
+                                                                                                for li in o.get("items") or [])}
+            issues.append(i)
+        if (refunded > 0 or o.get("payment_status") in ("refunded", "partially_refunded")) and not money_in:
+            c["refund_recorded_without_money_in"] += 1
+            issues.append(_issue("critical", "refund_recorded_without_money_in", "finance_review_reverse_refund_record", o, amount=refunded))
+        elif money_in and refunded > refundable_total_paise(o, paise_of(o, "total_paise", "total")):
+            c["refund_exceeds_money_in"] += 1
+            issues.append(_issue("critical", "refund_exceeds_money_in", "finance_review_reverse_refund_record", o, amount=refunded))
     return _domain(c, issues, ("cancelled_money_without_obligation", "late_payment_unresolved", "refund_owed_order_active",
                                "refund_owed_order_has_revenue", "duplicate_order_liability", "liabilities_exceed_money_in",
-                               "orphan_liability", "duplicate_payment_reference"))
+                               "orphan_liability", "duplicate_payment_reference", "order_marked_refunded_without_refund",
+                               "refund_recorded_without_money_in", "refund_exceeds_money_in"))
+
+
+COD_CASE_STATES = ("awaiting_review", "initiated", "failed", "confirmed", "resolved")     # promised or paid back
+# review F9 (03-D): a case counts as covering money only while it still promises it or after it paid it - not "resolved: no_refund"
+COVERING = {"$or": [{"status": {"$in": ["awaiting_review", "initiated", "failed", "confirmed"]}},
+                    {"status": "resolved", "outcome": {"$ne": "no_refund"}}]}
+UNSUPPLIED_CASE_KINDS = ("cancellation", "vendor_rejection", "returned_to_origin", "admin_refund")   # cases that can cover goods not supplied
+
+
+def _cod_issue(severity: str, reason: str, remediation: str, o: dict, amount=None) -> dict:
+    """Programme 03-C issue shape: severity, order, collection reference, vendors, amount (paise), currency, detected state,
+    reason, detection time, remediation category. Ids, states and amounts only."""
+    c = o.get("cod_collection") or {}
+    return {"severity": severity, "reason": reason, "order_id": o.get("id"), "order_number": o.get("order_number"),
+            "collection_ref": c.get("reference"), "vendor_ids": sorted({f.get("vendor_id") for f in o.get("fulfilments") or []
+                                                                         if f.get("vendor_id")}),
+            "amount_paise": amount, "currency": "INR",
+            "detected_state": {"status": o.get("status"), "payment_status": o.get("payment_status"),
+                               "discrepancy": (o.get("cod_discrepancy") or {}).get("status")},
+            "detected_at": now_iso(), "remediation": remediation}
+
+
+async def cod() -> dict:
+    """Programme 03-C (P03-A03): cash-on-delivery collections vs the order, the cancellation, the vendor ledger and the audit trail.
+    Attention: a collection recorded after the order's cancellation time, or a cancelled collected order with no live refund
+    obligation; a cancelled / refunded order with an open hold (cash reported, no path - P03C-OD-01); a hold whose amount due
+    changed after it was reported; a collection record whose amounts disagree, exceed the order, or differ from what was due
+    without an accepted short collection; a hold whose state contradicts the payment; vendor sales on an order whose cash is not
+    in, or above the cash collected; cash collected for goods a vendor did not supply with no refund owed for them; one courier /
+    provider reference on more than one order; more than one collection record for one order.
+    Informational (counts): paid COD orders without an evidence record (orders from before Batch 12 have none), collections whose
+    audit record is missing (the order itself carries who / when / evidence), open holds, cash due.
+    Read-only. One aggregation over the vendor ledger (it has no order index); the other lookups use existing indexes."""
+    from cod_rules import expected_cod_paise, CLOSED_ORDER_STATUSES
+    from eligibility import NOT_SUPPLIED
+    issues = []
+    c = {k: 0 for k in ("cod_resolved_after_cancellation", "cancelled_cod_collection_without_obligation",
+                        "cancelled_order_with_open_cod_discrepancy", "cod_hold_amount_changed", "cod_collection_record_inconsistent",
+                        "cod_collected_more_than_order_total", "cod_amount_mismatch_unexplained", "cod_discrepancy_state_mismatch",
+                        "cod_sale_recorded_without_collection", "cod_sales_exceed_collected_cash", "cod_collected_for_unsupplied_goods",
+                        "cod_evidence_reference_on_more_than_one_order", "cod_collection_recorded_more_than_once",
+                        "cod_paid_without_collection_record", "cod_collection_audit_missing", "cod_open_holds", "cod_awaiting_cash",
+                        "cod_hold_reports_excess_cash", "cod_sale_on_unsupplied_group", "cod_commission_on_unsupplied_goods",
+                        "cod_audit_marker_stale", "cod_cash_reported_on_closed_order", "cod_report_conflicts_with_collection",
+                        "cod_excess_without_refund_case")}
+    proj = {"_id": 0, "id": 1, "order_number": 1, "status": 1, "payment_status": 1, "cancelled_at": 1, "cod_collected_at": 1,
+            "cod_collection": 1, "cod_collected_paise": 1, "cod_expected_paise": 1, "cod_discrepancy": 1, "cod_short_collected": 1,
+            "total_paise": 1, "total": 1, "fulfilments": 1, "items": 1, "prices_include_gst": 1, "subtotal": 1, "subtotal_paise": 1,
+            "cod_fee_paise": 1, "refund_due_cancel": 1, "needs_refund": 1, "cod_collection_audited": 1, "cod_excess_paise": 1,
+            "cod_excess_due": 1}
+    per_vendor = {(g["_id"]["o"], g["_id"]["v"]): g["n"] for g in await db.vendor_ledger.aggregate([
+        {"$match": {"type": {"$in": ["SALE_COLLECTED", "SALE_REVERSAL", "REFUND"]}, "order_id": {"$type": "string"}}},
+        {"$group": {"_id": {"o": "$order_id", "v": "$vendor_id"}, "n": {"$sum": "$amount_paise"}}}]).to_list(None)}
+    ledger = {g["_id"]: g for g in await db.vendor_ledger.aggregate([
+        {"$match": {"type": {"$in": ["SALE_COLLECTED", "SALE_REVERSAL"]}, "order_id": {"$type": "string"}}},
+        {"$group": {"_id": "$order_id", "n": {"$sum": "$amount_paise"},
+                    "sale": {"$max": {"$cond": [{"$eq": ["$type", "SALE_COLLECTED"]}, 1, 0]}}}}]).to_list(None)}
+    # --- not yet collected: holds and cash due
+    async for o in db.orders.find({"payment_method": "cod", "payment_status": {"$in": ["cod_pending", "cod_discrepancy"]}}, proj):
+        d = o.get("cod_discrepancy") or {}
+        if o["payment_status"] == "cod_discrepancy":
+            if o.get("status") in CLOSED_ORDER_STATUSES:
+                c["cancelled_order_with_open_cod_discrepancy"] += 1
+                issues.append(_cod_issue("high", "cancelled_order_with_open_cod_discrepancy", "finance_review_reported_cash", o,
+                                         amount=d.get("collected_paise")))
+            else:
+                c["cod_open_holds"] += 1
+                if isinstance(d.get("collected_paise"), int) and d["collected_paise"] > expected_cod_paise(o):
+                    c["cod_hold_reports_excess_cash"] += 1     # Programme 03-D: cash reported above what is due (P03C-OD-02)
+                    issues.append(_cod_issue("medium", "cod_hold_reports_excess_cash", "finance_review_excess_cash", o,
+                                             amount=d["collected_paise"] - expected_cod_paise(o)))
+                if isinstance(d.get("expected_paise"), int) and expected_cod_paise(o) != d["expected_paise"]:
+                    c["cod_hold_amount_changed"] += 1         # a vendor did not supply its part after the hold was reported
+                    issues.append(_cod_issue("medium", "cod_hold_amount_changed", "finance_review_amount_due_changed", o,
+                                             amount=expected_cod_paise(o)))
+            if d.get("status") != "open":
+                c["cod_discrepancy_state_mismatch"] += 1
+                issues.append(_cod_issue("high", "cod_discrepancy_state_mismatch", "finance_review", o))
+        elif o.get("status") not in CLOSED_ORDER_STATUSES:
+            c["cod_awaiting_cash"] += 1
+        if (ledger.get(o["id"]) or {}).get("sale"):
+            c["cod_sale_recorded_without_collection"] += 1
+            issues.append(_cod_issue("critical", "cod_sale_recorded_without_collection", "finance_review_vendor_ledger", o))
+    # --- collected (money in)
+    async for o in db.orders.find({"payment_method": "cod", "payment_status": {"$in": list(MONEY_IN)}}, proj):
+        rec = o.get("cod_collection") or {}
+        got = o.get("cod_collected_paise")
+        total = paise_of(o, "total_paise", "total")
+        if (o.get("cod_discrepancy") or {}).get("status") == "open":
+            c["cod_discrepancy_state_mismatch"] += 1
+            issues.append(_cod_issue("high", "cod_discrepancy_state_mismatch", "finance_review", o))
+        if not rec and not isinstance(got, int):
+            c["cod_paid_without_collection_record"] += 1           # informational: pre-Batch-12 orders carry no evidence record
+            continue
+        if o.get("status") == "cancelled":
+            # Programme 03-E: cash recorded on a cancelled order through the approved hold close (P03C-OD-01 option C) is expected
+            approved_close = (o.get("cod_discrepancy") or {}).get("status") == "closed_cash_received"
+            after = not approved_close and bool(o.get("cancelled_at")) and (o.get("cod_collected_at") or "") > o["cancelled_at"]
+            obligation = o.get("refund_due_cancel") or o.get("needs_refund") \
+                or any(f.get("refund_due") for f in o.get("fulfilments") or []) \
+                or await db.refund_cases.find_one({"order_id": o["id"], **COVERING}, {"_id": 1})
+            if after:
+                c["cod_resolved_after_cancellation"] += 1
+                issues.append(_cod_issue("critical", "cod_resolved_after_cancellation", "finance_review_reverse_collection", o, amount=got))
+            elif not obligation:
+                c["cancelled_cod_collection_without_obligation"] += 1
+                issues.append(_cod_issue("critical", "cancelled_cod_collection_without_obligation", "open_refund_obligation", o, amount=got))
+        if rec and (rec.get("collected_paise") != got or rec.get("expected_paise") != o.get("cod_expected_paise")):
+            c["cod_collection_record_inconsistent"] += 1
+            issues.append(_cod_issue("high", "cod_collection_record_inconsistent", "finance_review", o, amount=got))
+        excess = o.get("cod_excess_paise") if isinstance(o.get("cod_excess_paise"), int) else 0
+        if isinstance(got, int) and got - excess > total:
+            c["cod_collected_more_than_order_total"] += 1
+            issues.append(_cod_issue("critical", "cod_collected_more_than_order_total", "finance_review_wrong_order_or_amount", o, amount=got))
+        exp = o.get("cod_expected_paise")
+        if isinstance(got, int) and isinstance(exp, int) and got != exp and not o.get("cod_short_collected") \
+                and not (excess and got - exp == excess):            # Programme 03-E: an excess recorded as owed back explains it
+            c["cod_amount_mismatch_unexplained"] += 1
+            issues.append(_cod_issue("high", "cod_amount_mismatch_unexplained", "finance_review", o, amount=got))
+        net = (ledger.get(o["id"]) or {}).get("n", 0)
+        excess_key = f"cancel:{o['id']}" if (o.get("cod_discrepancy") or {}).get("status") == "closed_cash_received" else f"codexcess:{o['id']}"
+        if excess and not o.get("cod_excess_due") and not await db.refund_cases.find_one(
+                {"source_key": excess_key, **COVERING}, {"_id": 1}):
+            c["cod_excess_without_refund_case"] += 1                 # Programme 03-E: excess recorded, nothing owed back
+            issues.append(_cod_issue("high", "cod_excess_without_refund_case", "open_refund_obligation", o, amount=excess))
+        if isinstance(got, int) and net > got:
+            c["cod_sales_exceed_collected_cash"] += 1
+            issues.append(_cod_issue("high", "cod_sales_exceed_collected_cash", "finance_review_vendor_ledger", o, amount=net))
+        if isinstance(exp, int):
+            unsupplied = exp - expected_cod_paise(o)          # cash collected for goods a vendor then did not supply (C-8)
+            groups = sum(1 for f in o.get("fulfilments") or [] if f.get("status") in NOT_SUPPLIED)
+            if unsupplied > groups:                           # 1 paisa per group: GST-exclusive pro-rating may round differently
+                owed = await db.refund_cases.aggregate([
+                    {"$match": {"order_id": o["id"], **COVERING, "kind": {"$in": list(UNSUPPLIED_CASE_KINDS)}}},
+                    {"$group": {"_id": None, "n": {"$sum": "$amount_paise"}}}]).to_list(1)
+                if (owed[0]["n"] if owed else 0) + groups < unsupplied:
+                    c["cod_collected_for_unsupplied_goods"] += 1
+                    issues.append(_cod_issue("high", "cod_collected_for_unsupplied_goods", "open_refund_obligation", o, amount=unsupplied))
+        gone = [f.get("vendor_id") for f in o.get("fulfilments") or [] if f.get("status") in NOT_SUPPLIED]
+        for vid in gone:                                          # Programme 03-D: a group not supplied keeps no net sale
+            if per_vendor.get((o["id"], vid), 0) > 0:
+                c["cod_sale_on_unsupplied_group"] += 1
+                i = _cod_issue("high", "cod_sale_on_unsupplied_group", "finance_review_vendor_ledger", o, amount=per_vendor[(o["id"], vid)])
+                i["vendor_ids"] = [vid]
+                issues.append(i)
+        if gone:
+            from cod_rules import unsupplied_goods_paise
+            plan = await db.commission_plans.find_one({"_id": o["id"]}, {"_id": 0, "base_paise": 1})
+            allowed = paise_of(o, "subtotal_paise", "subtotal") - unsupplied_goods_paise(o)[1]
+            if plan and isinstance(plan.get("base_paise"), int) and plan["base_paise"] > allowed + len(gone) \
+                    and not await db.refund_cases.find_one({"order_id": o["id"], **COVERING,
+                                                            "kind": {"$in": list(UNSUPPLIED_CASE_KINDS)}}, {"_id": 1}):
+                c["cod_commission_on_unsupplied_goods"] += 1
+                issues.append(_cod_issue("high", "cod_commission_on_unsupplied_goods", "finance_review_commission", o,
+                                         amount=plan["base_paise"] - allowed))
+        marker = o.get("cod_collection_audited") or {}
+        if marker.get("state") == "pending" and (marker.get("at") or "") < (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat():
+            c["cod_audit_marker_stale"] += 1                       # informational: a retry recovers the audit record
+        if rec and not await db.audit_logs.find_one({"entity_id": o["id"], "action": {"$in": ["cod_collected", "cod_discrepancy_resolved"]}},
+                                                    {"_id": 1}):
+            c["cod_collection_audit_missing"] += 1
+    # --- one courier / provider reference on more than one order; more than one collection record for one order
+    for g in await db.orders.aggregate([
+            {"$match": {"payment_method": "cod", "cod_collection.reference": {"$type": "string", "$ne": ""}}},
+            {"$group": {"_id": "$cod_collection.reference", "orders": {"$addToSet": "$id"}}},
+            {"$match": {"orders.1": {"$exists": True}}}]).to_list(None):
+        c["cod_evidence_reference_on_more_than_one_order"] += 1
+        i = _cod_issue("medium", "cod_evidence_reference_on_more_than_one_order", "review_evidence_reference", {"id": ",".join(sorted(g["orders"]))})
+        i["collection_ref"] = g["_id"]
+        issues.append(i)
+    # --- Programme 03-D (review F3): cash reported on a cancelled / refunded order (refused attempts keep the amount), and a
+    # mismatch report that lost to a full confirmation - both live only in the audit trail
+    for action, key, sev in (("cod_collection_refused", "cod_cash_reported_on_closed_order", "medium"),
+                             ("cod_report_after_collection", "cod_report_conflicts_with_collection", "medium")):
+        for g in await db.audit_logs.aggregate([
+                {"$match": {"action": action}},
+                {"$project": {"entity_id": 1, "p": {"$ifNull": ["$new_value.reported.collected_paise", "$new_value.collected_paise"]}}},
+                {"$match": {"p": {"$gt": 0}}},
+                {"$group": {"_id": "$entity_id", "max": {"$max": "$p"}, "n": {"$sum": 1}}}]).to_list(None):
+            o = await db.orders.find_one({"id": g["_id"]}, proj) or {"id": g["_id"]}
+            if key == "cod_report_conflicts_with_collection" and o.get("cod_collected_paise") == g["max"]:
+                continue                                       # the losing report agreed with the recorded amount
+            c[key] += 1
+            i = _cod_issue(sev, key, "finance_review_reported_cash", o, amount=g["max"])
+            i["reports"] = g["n"]
+            issues.append(i)
+    for g in await db.audit_logs.aggregate([
+            {"$match": {"action": {"$in": ["cod_collected", "cod_discrepancy_resolved"]}}},
+            {"$group": {"_id": "$entity_id", "n": {"$sum": 1}}}, {"$match": {"n": {"$gt": 1}}}]).to_list(None):
+        o = await db.orders.find_one({"id": g["_id"]}, proj) or {"id": g["_id"]}
+        c["cod_collection_recorded_more_than_once"] += 1
+        issues.append(_cod_issue("high", "cod_collection_recorded_more_than_once", "finance_review_duplicate", o))
+    return _domain(c, issues, ("cod_resolved_after_cancellation", "cancelled_cod_collection_without_obligation",
+                               "cancelled_order_with_open_cod_discrepancy", "cod_hold_amount_changed", "cod_collection_record_inconsistent",
+                               "cod_collected_more_than_order_total", "cod_amount_mismatch_unexplained", "cod_discrepancy_state_mismatch",
+                               "cod_sale_recorded_without_collection", "cod_sales_exceed_collected_cash", "cod_collected_for_unsupplied_goods",
+                               "cod_evidence_reference_on_more_than_one_order", "cod_collection_recorded_more_than_once",
+                               "cod_hold_reports_excess_cash", "cod_sale_on_unsupplied_group", "cod_commission_on_unsupplied_goods",
+                               "cod_cash_reported_on_closed_order", "cod_report_conflicts_with_collection",
+                               "cod_excess_without_refund_case"))
 
 
 DOMAINS = {"payments": payments, "wallets": wallets, "withdrawals": withdrawals, "settlements": settlements,
            "vendor_ledger": vendor_ledger, "refunds": refunds, "commissions": commissions, "stock": stock,
-           "liabilities": liabilities}
+           "liabilities": liabilities, "cod": cod}
 
 
 async def run(domains=None) -> dict:

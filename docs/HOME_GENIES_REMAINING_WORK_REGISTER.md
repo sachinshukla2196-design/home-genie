@@ -139,7 +139,7 @@ Decision IDs: `HOME_GENIES_OWNER_DECISION_REGISTER.md`. Sequence and gates: `HOM
 |---|---|---|---|
 | P03-A01 | ~~Customer cancel of a paid order writes no refund marker with the claim~~ **FIXED 2026-11-27 (P03-B)** | High | done (uncommitted) |
 | P03-A02 | ~~Late payment on a cancelled order: a crash before late handling leaves no refund record~~ **FIXED 2026-11-27 (P03-B)** | High | done (uncommitted) |
-| P03-A03 | COD discrepancy resolve / cash collection not excluded for cancelled orders | Medium (to confirm) | P03 next package |
+| P03-A03 | ~~COD discrepancy resolve / cash collection not excluded for cancelled orders~~ **FIXED 2026-11-28 (P03-C)** | High (reproduced) | done (uncommitted) |
 | P03-A05 | Return-window policy changeable by `admin` | Medium | D-05 |
 | P03-A06 | Any admin role can verify KYC / bank details | to confirm | D-06 / P0-02 |
 | P03-A07 | Failed financial approval cannot be retried after partial execution | Low | P03 |
@@ -149,7 +149,33 @@ Decision IDs: `HOME_GENIES_OWNER_DECISION_REGISTER.md`. Sequence and gates: `HOM
 | P03-A11 | Maintenance time budget overrun per batch | to confirm | P05 |
 | P03-A12 / A13 / A14 | Stripe `origin_url` allow-list; optional withdrawal key; open legacy settlements without snapshot | Low | P03 |
 | P03B-R07 | `refund_due_cancel` can remain on an order whose state changed so that nothing is owed (sweep re-checks harmlessly) | Low | P03 |
-| P03B-R04 | = P03-A03 (COD claims on cancelled orders); confirmed again by the P03-B review | Medium | P03 next |
+| P03B-R04 | = P03-A03 (COD claims on cancelled orders); confirmed again by the P03-B review | Medium | **FIXED with P03-A03 (P03-C)** |
+| P03C-R04 | ~~Admin may set status `refunded` on an unpaid COD order (incl. one with an open hold)~~ **FIXED 2026-11-28 (P03-D)**: `refunded` only when the money was returned through the refund flow; legacy records detected (`order_marked_refunded_without_refund`) | Medium | done (uncommitted) |
+| P03C-R07 | COD paid orders from before Batch 12 have no evidence record; reconciliation counts them (informational) - review the count once after the P1-01 migration | Low | ops |
+| P03C-R09 | Every vendor group not supplied on a `cod_pending` order never cancels the order; the amount due falls to the COD fee and collecting it counts as proven (pre-existing) | Low | P03 next |
+| P03C-R10 | `ledger.SALE_BLOCKING_FULFILMENT` omits `returned_to_origin`: if completion is delayed (crash after claim) and the group then returns to origin, the sale is posted after its reversal (pre-existing; reconciliation `cod_sales_exceed_collected_cash` / vendor ledger checks surface it) | Low | P03 next |
+| P03C-R12 | Pre-existing: `cancel_order_stock` rewrites the whole `fulfilments` array (`$set`), so a concurrent vendor step can be overwritten (stock.py) | Low | P03 next |
+| P03C-R13 | Audit `amount` fields for COD are float rupees (pre-existing; paise also recorded since P03-C) | Low | P04 |
+| P03C-UX-01 | Finance → Operations → COD shows the amount expected when the hold was reported; since P03-C the server checks the amount due now (lower if a seller dropped out). Show both | Low | UX pass |
+| P03C-FLAKY-01 | `test_stock_recovery::test_concurrent_checkouts_never_oversell_or_go_negative` is timing-dependent: 14 concurrent identical carts share one submission fingerprint and a lost fingerprint takeover answers 409 while stock remains (4 orders instead of 5). Pre-existing: 3 / 20 failures on untouched `0d77886`, 2 / 15 on the P03-C tree; never oversells. Fix the test's expectation (or vary the carts) | Low (test) | P03 next |
+| P03D-F5 | ~~Concurrent refund-case openers could over-promise~~ **FIXED 2026-11-28 (P03-E, E1)**: authoritative per-order reservations (`refund_holds`, compare-and-set) | Medium | done (uncommitted) |
+| P03D-F6b | The legacy Refund action with "also cancel" lets `accounts_admin` cancel a paid order, unlike the status change (`CANCEL_PAID_ROLES`). No permission changed in P03-D (scope) | Low | D-16 / FIN-15 owner review |
+| P03D-F7 | = P03C-R12 (`restock_on_confirmed_cancellation` rewrites the whole fulfilments array from an earlier read) | Low | P03 next |
+| P03D-F8 | = P03C-R09 (every group not supplied on a `cod_pending` order never cancels it; amount due falls to the COD fee) | Low | P03 next / P1-04 |
+| P03D-F4 | Holds reporting more than is due, or whose amount due fell, cannot complete until P03C-OD-02 is decided (refused safely, detected) | Medium (policy) | P03C-OD-02 |
+| P03D-UX-01 | ~~No screen for the reconciliation report / system integrity~~ **DONE 2026-11-28 (P03-E, E4)**: `/admin/finance/reconciliation` (finance roles, read-only) | Medium | done (uncommitted) |
+| P03E-R06 | Refund cases opened before COD cash is recorded (03-D F1) reserve against the order total; a later short acceptance lowers the ceiling (booking cap still protects money; `liabilities_exceed_money_in` reports it) | Low / Medium | P03-F |
+| P03E-R07 | A case opener stalled > 120 s between reserving and inserting can lose its reservation (booking cap still protects money) | Low | P03-F |
+| P03E-R08 | Resolving a refund case "no refund" is a single-person write-off; reconciliation flags it permanently | Low | P0-02 decision |
+| P03E-R09 | Settlement `mark_paid` checks the vendor balance without pinning it at the write (pre-existing) | Low | P03-F |
+| P03E-FLAKY-02 | `test_p03b_liability_integrity::test_recon_clean_state…` failed once in the 03-E full regression, passed 14 / 14 re-runs; assertion not captured — cause unexplained | Low (test) | P03-F |
+| V6-R-L1 | Replaced / removed profile photos stay public; storage grows without cleanup (pattern pre-existing) | Low | P05 |
+| V6-R-L2 | Stored image URLs built from the request host header (pre-existing) | Low | P05 |
+| V6-R-L3 | No body-size limit before multipart parsing off Vercel (pre-existing) | Low | P05 |
+| V6-R-L6 | Cloudinary configuration errors shown as "choose a different image" | Low | P05 |
+| V6-R-UI | Credit shown to admin roles the server refuses; delete confirmation says "permanently" while the server deactivates; actions on deactivated rows (all pre-existing behaviour kept) | Low | owner / UX pass |
+| V6-Q | Owner questions: new home for referral-code management; production image store (Cloudinary or Emergent key); credit-menu visibility | — | owner |
+| V6-R-04 | Soft-deleted notifications kept indefinitely (retention not defined, P0-05); `VendorApply.js` city still free text | Low | P04 / P06 |
 | P03B-OPS-01 | Money-guard readiness cache: a server started BEFORE the production indexes exist keeps refusing money writes (503, fail closed) for up to 15 s after they are created (BAD_TTL); a dropped index stays cached as ready for up to 300 s (OK_TTL). Proven locally (solo `test_upi_adminlogin`: 6 × 503 without a wait, all pass after a 16 s wait). Deployment runbook: create indexes (P1-01) before starting / restart after; or wait 15 s. No code change made | Low (ops) | P1-01 runbook |
 | P03B-UX-01 | A customer's own cancellation shows the shipment note "Order cancelled by admin" (pre-existing: the shared `confirmed_cancel` restock step writes that text, `stock.py` `cancel_order_stock`). Copy only; money unaffected | Low | UX pass |
 

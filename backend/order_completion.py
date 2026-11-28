@@ -134,7 +134,7 @@ async def completion_audit(limit_report: int = 200) -> dict:
                 if not await db.commission_plans.find_one({"_id": o["id"]}, {"_id": 1}):
                     out["paid_without_plan"].append(o.get("order_number") or o["id"])
         for f in o.get("fulfilments") or []:
-            if f.get("status") in ("rejected", "cancelled") or len(out["paid_vendor_groups_without_sale"]) >= limit_report:
+            if f.get("status") in ("rejected", "cancelled", "returned_to_origin") or len(out["paid_vendor_groups_without_sale"]) >= limit_report:
                 continue
             if not await db.vendor_ledger.find_one({"source_key": f"sale:{o['id']}:{f['vendor_id']}"}, {"_id": 1}):
                 out["paid_vendor_groups_without_sale"].append(f"{o.get('order_number') or o['id']}:{f['vendor_id']}")

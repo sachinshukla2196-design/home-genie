@@ -10,6 +10,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { useI18n } from "@/context/I18nContext";
 import { useAuth } from "@/context/AuthContext";
 import { API } from "@/lib/api";
+import { UNREAD_EVENT } from "@/lib/notifications";
 
 // Grouped navigation. Every item is always shown: pages for vendors who are not approved yet explain what is pending
 // (see VendorGate in App.js) instead of hiding the menu. Data is still protected on the backend.
@@ -85,6 +86,11 @@ export function VendorLayout() {
     setMenu(false);
     API.get("/vendor/notifications", { params: { page_size: 1 } }).then(({ data }) => setUnread(data.unread)).catch(() => {});
   }, [loc.pathname]);
+  useEffect(() => {        // V6-04: a delete / mark-all-read on the notifications page updates the badge at once
+    const on = (e) => { if (typeof e.detail?.unread === "number") setUnread(e.detail.unread); };
+    window.addEventListener(UNREAD_EVENT, on);
+    return () => window.removeEventListener(UNREAD_EVENT, on);
+  }, []);
 
   const approved = vendor && ["approved", "active"].includes(vendor.status);
   // VEN-07: staff see only the areas their permissions open (the server refuses the rest anyway). Owners see everything.

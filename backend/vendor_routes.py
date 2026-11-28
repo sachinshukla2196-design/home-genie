@@ -114,7 +114,7 @@ class VendorProfileIn(BaseModel):
     phone: str = Field(min_length=10, max_length=15)
     support_email: str = ""
     address: str = Field(min_length=5, max_length=300)
-    city: str = ""
+    city: str = Field(default="", max_length=80)     # V6 review L4: server-side cap (the UI caps at 80 too)
     state: str = ""
     pincode: str = ""
     return_address: str = ""
@@ -168,6 +168,17 @@ def _validate_contact(d: dict) -> None:
         raise HTTPException(status_code=400, detail="Enter a valid support e-mail address, or leave it blank.")
     for k in ("contact_person", "address", "city", "return_address"):
         if any(ch in (d.get(k) or "") for ch in "<>"):
+            raise HTTPException(status_code=400, detail="Address and name fields cannot contain < or >.")
+    _clean_city(d)
+
+
+def _clean_city(d: dict) -> None:
+    """V6-02: the city is chosen from the state's list or typed ("Other"), so it stays free text: whitespace is collapsed (so a
+    listed city and the same name typed by hand store identically), and the existing text-safety rule applies. Not matched
+    against any list, so legacy free-text cities keep loading and saving."""
+    if isinstance(d.get("city"), str):
+        d["city"] = " ".join(d["city"].split())
+        if any(ch in d["city"] for ch in "<>"):
             raise HTTPException(status_code=400, detail="Address and name fields cannot contain < or >.")
 
 
@@ -236,6 +247,7 @@ async def vendor_save(body: VendorProfileIn, request: Request, user: dict = Depe
         if not st:
             raise HTTPException(status_code=400, detail="Choose the state from the list.")
         data["state"] = st
+    _clean_city(data)                                  # V6-02
     # The client only ever sees masked bank/PAN values; a blank field means "keep what is stored".
     for k in ("bank_account", "pan"):
         if not data[k].strip() and v and v.get(k):
@@ -954,6 +966,11 @@ async def vendor_update_fulfilment(order_id: str, body: FulfilIn, request: Reque
     if nxt in FORWARD_STEPS:              # write-time check too: a refund or cancellation landing mid-request must win
         flt["payment_status"] = {"$in": list(FULFILLABLE_PAYMENT)}
         flt["status"] = {"$nin": list(ORDER_CLOSED)}
+    if nxt in NOT_SUPPLIED_MONEY:
+        # Programme 03-C: the refund decision above (`refund_due`) was made from the payment state READ. Pin it, so a payment or
+        # COD collection landing between the read and this write makes it miss (409, retry) instead of recording a paid order's
+        # rejected group with no refund owed.
+        flt["payment_status"] = o.get("payment_status")
     res = await db.orders.update_one(flt, {"$set": sets, "$push": push})
     if res.modified_count != 1:
         raise HTTPException(status_code=409, detail="This order was just updated. Please refresh.")

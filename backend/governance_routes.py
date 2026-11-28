@@ -407,10 +407,11 @@ async def admin_reply(tid: str, body: AdminReply, request: Request, admin: dict 
 @router.get("/vendor/notifications")
 async def vendor_notifications(unread: bool = False, type: Optional[str] = None, page: int = 1, page_size: int = 20, user: dict = Depends(require_vendor_user)):
     page, page_size = clamp_page(page, page_size)
-    q = {"user_id": user["id"], **({"read": False} if unread else {}), **({"type": type} if type else {})}
+    live = {"user_id": user["id"], "deleted_at": None}       # V6-04: soft-deleted notifications never appear (wallet_routes.LIVE_NOTIFICATION)
+    q = {**live, **({"read": False} if unread else {}), **({"type": type} if type else {})}
     total = await db.notifications.count_documents(q)
     rows = await db.notifications.find(q, {"_id": 0}).sort("created_at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
-    return {"items": rows, "unread": await db.notifications.count_documents({"user_id": user["id"], "read": False}), **page_meta(total, page, page_size)}
+    return {"items": rows, "unread": await db.notifications.count_documents({**live, "read": False}), **page_meta(total, page, page_size)}
 
 
 # ================================================================== account security

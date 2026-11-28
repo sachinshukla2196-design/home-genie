@@ -20,7 +20,24 @@ it paid → the unchanged rule: expiry-cancelled + stock available → restored 
 case → marker cleared. Interrupted steps are finished by the obligation sweep / `repair_late_payments`; recording an obligation never
 executes a refund.
 
-Expected COD cash = order total − goods a vendor did not supply (C-8). A second gateway capture is flagged as a duplicate
+Expected COD cash = order total − goods a vendor did not supply (C-8).
+**COD writes are conditional (Programme 03-C).** The collection (`cod_pending → paid`), the hold (`cod_pending → cod_discrepancy`)
+and the resolution (`cod_discrepancy → paid`) each apply only while the order is still in that payment state, is not cancelled /
+refunded, and has the same supplied / not-supplied vendor split as when the amount was computed; otherwise nothing is written and
+the request is answered from the order as it is then (409 on a cancellation or a changed split, "already" on a duplicate). A
+resolution is checked against the amount due at resolution time. A cancelled order is never newly resolved as a COD collection;
+cash reported on a cancelled held order is owner decision P03C-OD-01. A vendor rejection is pinned to the payment state it read.
+**Refund reservations (Programme 03-E).** Every refund case first reserves its amount on the order (`refund_holds`, compare-and-set);
+`refunded + reservations ≤ refundable` (COD: cash collected) always. A confirmed booking turns its reservation into refunded money in
+the same update; closing or lowering a case releases / shrinks it. **COD hold on a cancelled order (approved Option C):**
+`cancelled · cod_discrepancy` ──finance close (≠ reporter, evidence)──▶ 0: `closed_not_collected` (cash-due, nothing owed) | X:
+`paid` + X recorded + `refund_due_cancel` → one `cancel:` case for X; never a sale. **Excess cash (approved Option A):**
+`cod_discrepancy` ──`confirm_excess`──▶ `paid` with cash X, due D (sales basis), excess X−D owed back (`codexcess:` case).
+**Refund state (Programme 03-D).** An order shows `refunded` only after its money was returned through the refund flow
+(`payment_status: refunded`); an unpaid order is cancelled, never "refunded". Refunded money is recorded only by a confirmed
+refund case's exact booking, conditional on a money-in payment state and capped at the money received (COD: the cash collected).
+A refund case may be recorded before the order's payment is (a return on a COD order whose cash is unconfirmed), but it cannot be initiated until the payment is recorded. A vendor group
+returned to origin never receives a new sale. A second gateway capture is flagged as a duplicate
 payment (`duplicate_payments[].status: refund_due → refunded`), never applied.
 
 ## Delivery (the anchor of every payout clock)

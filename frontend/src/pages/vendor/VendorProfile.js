@@ -13,6 +13,8 @@ import { useAuth } from "@/context/AuthContext";
 import { API, apiError } from "@/lib/api";
 import { Governance } from "@/components/vendor/Governance";
 import { INDIAN_STATES } from "@/lib/vendorOptions";
+import { CityField } from "@/components/vendor/CityField";
+import { cityIncompatible, loadCityIndex } from "@/lib/indiaCities";
 
 const PILLARS = ["Sarees", "Fashion Products", "Makeup, Beauty & Skincare", "Household Essentials"];
 const PILLAR_KEY = { "Sarees": "pillar.sarees.t", "Fashion Products": "pillar.fashion.t", "Makeup, Beauty & Skincare": "pillar.beauty.t", "Household Essentials": "pillar.household.t" };
@@ -35,6 +37,9 @@ export default function VendorProfile() {
   const navigate = useNavigate();
   const [f, setF] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [cityNote, setCityNote] = useState(null);       // V6-02: why the city was just cleared
+  const [cityIndex, setCityIndex] = useState(null);
+  useEffect(() => { loadCityIndex().then(setCityIndex).catch(() => setCityIndex(null)); }, []);
   // Batch 14 (VEN-05): the server says what may be edited in this status, what needs approval, and what is outstanding
   const [ov, setOv] = useState(null);
   useEffect(() => { API.get("/vendor/me/profile-overview").then(({ data }) => setOv(data)).catch(() => setOv(null)); }, [vendor]);
@@ -52,6 +57,17 @@ export default function VendorProfile() {
   const locked = mode === "contact_only";
   const underReview = mode === "in_review" || mode === "onboarding";
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  // V6-02: the state controls the city. A city that does not belong to the newly chosen state is cleared (and the owner is told).
+  const setState = (e) => {
+    const next = e.target.value;
+    const apply = (idx) => {
+      const clear = !!idx && cityIncompatible(idx, f.city, next, f.state);
+      setF((cur) => ({ ...cur, state: next, city: clear ? "" : cur.city }));
+      setCityNote(clear ? `“${f.city}” is not in ${next || "the chosen state"}, so the city was cleared. Choose or type it again.` : null);
+    };
+    if (cityIndex) apply(cityIndex); else loadCityIndex().then(apply, () => apply(null));
+  };
+  const setCity = (city) => { setCityNote(null); setF((cur) => ({ ...cur, city })); };
   const toggleCat = (c) => setF({ ...f, categories: f.categories.includes(c) ? f.categories.filter((x) => x !== c) : [...f.categories, c] });
 
   const save = async (submit) => {
@@ -86,15 +102,15 @@ export default function VendorProfile() {
           <Field label={t("vp.f.phone")} value={f.phone} onChange={set("phone")} disabled={underReview} testid="vp-phone" required />
           <Field label={t("vp.f.email")} value={f.support_email} onChange={set("support_email")} disabled={underReview} type="email" testid="vp-email" />
           <div className="sm:col-span-2"><Field label={t("vp.f.address")} value={f.address} onChange={set("address")} disabled={underReview} testid="vp-address" required /></div>
-          <Field label={t("vp.f.city")} value={f.city} onChange={set("city")} disabled={underReview} testid="vp-city" />
           <div>
-            <Label className="text-sm text-ink">{t("vp.f.state")}</Label>
-            <select value={f.state || ""} onChange={set("state")} disabled={underReview} data-testid="vp-state"
+            <Label htmlFor="vp-state" className="text-sm text-ink">{t("vp.f.state")}</Label>
+            <select id="vp-state" value={f.state || ""} onChange={setState} disabled={underReview} data-testid="vp-state"
               className="mt-1.5 h-10 w-full rounded-md bg-white px-3 text-sm text-ink ring-1 ring-brand-100 dark:bg-white/5 dark:ring-white/15">
               <option value="">Choose…</option>{INDIAN_STATES.map((x) => <option key={x} value={x}>{x}</option>)}
               {f.state && !INDIAN_STATES.includes(f.state) && <option value={f.state}>{f.state}</option>}
             </select>
           </div>
+          <CityField label={t("vp.f.city")} state={f.state} value={f.city} onChange={setCity} disabled={underReview} notice={cityNote} testid="vp-city" />
           <Field label={t("vp.f.pincode")} value={f.pincode} onChange={set("pincode")} disabled={underReview} testid="vp-pincode" />
           <Field label={t("vp.f.return")} value={f.return_address} onChange={set("return_address")} disabled={underReview} testid="vp-return" />
         </div>

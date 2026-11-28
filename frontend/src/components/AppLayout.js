@@ -12,6 +12,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useCart } from "@/context/CartContext";
 import { useTheme } from "@/context/ThemeContext";
 import { API } from "@/lib/api";
+import { UNREAD_EVENT } from "@/lib/notifications";
 
 const NAV = [
   { to: "/app/dashboard", icon: LayoutDashboard, key: "nav.dashboard" },
@@ -59,6 +60,11 @@ export function AppLayout() {
     API.get("/notifications").then(({ data }) => setUnread(data.unread)).catch(() => {});
     window.scrollTo(0, 0); // each tab opens at its top, like a native app
   }, [loc.pathname]);
+  useEffect(() => {        // V6-04: a delete / mark-all-read on the notifications page updates the badge at once
+    const on = (e) => { if (typeof e.detail?.unread === "number") setUnread(e.detail.unread); };
+    window.addEventListener(UNREAD_EVENT, on);
+    return () => window.removeEventListener(UNREAD_EVENT, on);
+  }, []);
 
   const active = (to) => loc.pathname === to || (to !== "/app/dashboard" && loc.pathname.startsWith(to + "/"));
   const isHome = loc.pathname === "/app/dashboard";
