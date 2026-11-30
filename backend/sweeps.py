@@ -38,7 +38,9 @@ OUTCOMES = ("updated", "eligible", "skipped", "blocked")
 async def run_sweep(job: str, collection: str, query: dict, handler: Callable[[dict, bool], Awaitable[str]], *,
                     key: str = "id", batch: int = 200, dry_run: bool = False, max_seconds: Optional[float] = None,
                     projection: Optional[dict] = None, resume: bool = True, max_failures_reported: int = 50) -> dict:
-    ck = await db.job_checkpoints.find_one({"_id": job}) if resume else None
+    # pre-P03-F audit F4: a DRY run (reconciliation) always makes a full pass from the start - resuming after a live run's checkpoint
+    # would silently leave out every record before it. It writes nothing, so it has no checkpoint of its own to honour.
+    ck = await db.job_checkpoints.find_one({"_id": job}) if resume and not dry_run else None
     last = (ck or {}).get("last_key")
     started = time.monotonic()
     started_at = now_iso()

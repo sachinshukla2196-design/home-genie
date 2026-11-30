@@ -281,7 +281,7 @@ Detail: `HOME_GENIES_PROGRAMME_03B_FINANCIAL_LIABILITY_INTEGRITY_REPORT.md`. Unc
 | No check for duplicated / orphaned liabilities or revenue on refund-owed orders | **Added** — reconciliation `liabilities` domain. |
 
 ## Programme 03-C resolution (2026-11-28) — P03-A03 (COD cash resolution)
-Detail: `HOME_GENIES_PROGRAMME_03C_COD_INTEGRITY_REPORT.md`. Uncommitted; local only.
+Detail: `HOME_GENIES_PROGRAMME_03C_COD_INTEGRITY_REPORT.md`. Committed in `a3c6ded` (2026-11-28); not production-verified.
 
 | Finding | Status |
 |---|---|
@@ -293,7 +293,7 @@ Detail: `HOME_GENIES_PROGRAMME_03C_COD_INTEGRITY_REPORT.md`. Uncommitted; local 
 | No COD-specific reconciliation | **Added** — reconciliation `cod` domain (read-only). |
 
 ## Programme 03-D resolution (2026-11-28) — COD refund state, open holds, excess cash
-Detail: `HOME_GENIES_PROGRAMME_03D_COD_REFUND_INTEGRITY_REPORT.md`. Uncommitted; local only.
+Detail: `HOME_GENIES_PROGRAMME_03D_COD_REFUND_INTEGRITY_REPORT.md`. Committed in `a3c6ded` (2026-11-28); not production-verified.
 
 | Finding | Status |
 |---|---|
@@ -305,7 +305,7 @@ Detail: `HOME_GENIES_PROGRAMME_03D_COD_REFUND_INTEGRITY_REPORT.md`. Uncommitted;
 | Open hold + cancellation; excess cash | **Owner decisions P03C-OD-01 (recommendation revised to C) / P03C-OD-02 (recommendation a)**; refused in code, surfaced. |
 
 ## Programme 03-E resolution (2026-11-28) — refund reservations, approved COD policies
-Detail: `HOME_GENIES_PROGRAMME_03E_REPORT.md`. Uncommitted; local only.
+Detail: `HOME_GENIES_PROGRAMME_03E_REPORT.md`. Committed in `a3c6ded` (2026-11-28); not production-verified.
 
 | Finding | Status |
 |---|---|

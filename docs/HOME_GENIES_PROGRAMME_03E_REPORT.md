@@ -1,5 +1,7 @@
 # HOME GENIES — Programme 03-E: refund liability reservations, approved COD policies, reconciliation UI, Programme 03 audit, V6 corrections
 
+**Status (2026-11-30, pre-P03-F consolidation audit):** committed in `a3c6ded` and pushed to `main` on 2026-11-28 19:41 (owner instruction "commit and push into main"); statements below that say "uncommitted" describe the state when this report was written. Follow-up fixes from the consolidation audit are uncommitted pending owner approval (see `HOME_GENIES_PROGRAMME_03E_REPORT.md` §9).
+
 Date: 2026-11-28 · Repository `/home/guru/Desktop/home-genie` · Branch **`programme-03-payments-finance`** @ `0d77886`
 (= `main` = both `origin` refs; no branch moved) · Working tree **uncommitted** (03-C and 03-D preserved, 03-E and V6 added).
 Checkpoint: `~/home-genie-checkpoints/hg-20261128-1734-pre-p03e-v6-full-worktree.tar.gz` (3,409 entries incl. `.git`; `node_modules`
@@ -104,3 +106,23 @@ if P0-02 is answered, reconciliation dry run against an anonymised production-sh
 P03E-FLAKY-02). Acceptance: every Programme 03 High / Medium closed or owner-accepted; dedicated + full regression + live + frontend +
 browser green; Programme 03 report "complete except owner decisions"; nothing deployed.
 **Readiness:** local only. Not deployed, not committed. Production gates: P1-01; an image store for uploads; launch decisions (29).
+
+## 9. Pre-P03-F consolidation audit (2026-11-30)
+Scope: the committed changeset `a3c6ded` (03-C, 03-D, 03-E, V6 — 76 files; no secrets, environment files, logs, binaries or build output;
+one generated artifact, `frontend/src/data/indiaCities.json`, intended). Two fresh, independent, read-only audits (financial; security)
+that were not given earlier conclusions. **No Critical or High.**
+
+| # | Severity | Finding | Outcome (uncommitted, pending owner approval) |
+|---|---|---|---|
+| F1 | **Medium** (introduced in `a3c6ded`) | Commission never credited on an excess-cash COD order: the commission proof read a trimmed order without `cod_excess_paise`; the plan froze uncompleted | **Fixed** (`commission.py`, `order_completion.py` projections). Test `test_f1_…` (fails on `a3c6ded`). Plans already frozen in production, if any, are completed by the existing daily release sweep (`commission_plans_resume`) once deployed |
+| F2 | Medium (policy) | A refund case opened before COD cash is recorded reserves against the order total; a later short acceptance leaves reservations above the cash | = P03E-R06 → P03-F (needs the owner's choice: no reservation before cash, or shrink with the resolution). Booking cap still protects money; reconciliation reports it |
+| F3 | Low / Medium (introduced) | A retry of "cash collected" on a cancelled order closed with cash could write a false `cod_collected` audit | **Fixed** (`shop_routes._cod_already`). Test `test_f3_…` (fails on `a3c6ded`) |
+| F4 | Low (pre-existing) | Reconciliation dry runs resumed after a live sweep's checkpoint, silently skipping earlier records | **Fixed** (`sweeps.run_sweep`: dry runs always make a full pass). Test `test_f4_…` (fails on `a3c6ded`) |
+| F7 | Low (introduced) | Legacy one-step fully refunded cancelled COD orders flagged critical | **Fixed** (`reconciliation.cod`). Test `test_f7_…` (fails on `a3c6ded`) |
+| F5, F6, F8, F9 | Low / Info | Markers cleared when no case opened; 1-paisa reversal remainder on excess orders; audit lost after a crash in two finance actions (order keeps who / when); cash handed over after a zero close has no path | Registered (P03F-R05 … R09) |
+| S1 … S6 | Low / Info (security) | Old profile photos stay public; storage quota abuse; URL from host header; referral API still callable by all admin roles after the UI removal; Emergent worst-case time over 60 s; Cloudinary redirect not pinned to our cloud | Registered (V6-R-L1, L2, P03F-S2, S4, S5, S6) |
+Verified as holding (both audits, with file:line evidence in the audit notes): COD write guards and pins; Option C and Option A as
+approved; 03-D refund-state rules; reservation compare-and-set, conversion and idempotency; excess never in sales / commission /
+vendor / settlement; reconciliation read-only and finance-gated; V6 authorization on every action, no secret reaches the frontend,
+notification ownership and dedupe intact, staff permissions enforced at save and action time.
+

@@ -1,5 +1,7 @@
 # HOME GENIES — Programme 03-C: COD cash resolution integrity and cancelled-order protection (P03-A03 / P03B-R04)
 
+**Status (2026-11-30, pre-P03-F consolidation audit):** committed in `a3c6ded` and pushed to `main` on 2026-11-28 19:41 (owner instruction "commit and push into main"); statements below that say "uncommitted" describe the state when this report was written. Follow-up fixes from the consolidation audit are uncommitted pending owner approval (see `HOME_GENIES_PROGRAMME_03E_REPORT.md` §9).
+
 Date: 2026-11-28 · Repository `/home/guru/Desktop/home-genie` · Branch **`programme-03-payments-finance`** @ `0d77886` (same commit as
 `main`) · Working tree **uncommitted**. Checkpoint: `~/home-genie-checkpoints/hg-20261128-1038-pre-p03c-full-worktree.tar.gz`
 (3,403 entries incl. `.git`; `frontend/node_modules` and `frontend/build` excluded as regenerable; verified readable). Isolated test

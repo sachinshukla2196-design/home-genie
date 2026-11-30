@@ -466,7 +466,9 @@ async def _cod_already(order: dict, user: dict, request) -> dict:
     if order.get("completion_due"):     # Programme 01 (B-003): a repeated confirmation finishes an interrupted completion
         await complete_paid_order(oid, request, source="cod_collection_retry", notify=False)
     c = order.get("cod_collection") or {}
-    direct = c and (order.get("cod_discrepancy") or {}).get("status") != "resolved"
+    # pre-P03-F audit F3: a hold resolved by review, or closed on a cancelled order (cash outcome), is not a direct collection
+    direct = c and c.get("context") != "cancelled_order_outcome" \
+        and (order.get("cod_discrepancy") or {}).get("status") not in ("resolved", "closed_cash_received", "closed_not_collected")
     if direct and (order.get("cod_collection_audited") or {}).get("state") != "done":
         # (an order collected before this marker existed already has its record: the existence check covers it)
         if await db.audit_logs.find_one({"entity_id": oid, "action": "cod_collected"}, {"_id": 1}):

@@ -1,5 +1,7 @@
 # HOME GENIES V6 — six approved corrections (delivered with Programme 03-E, 2026-11-28)
 
+**Status (2026-11-30, pre-P03-F consolidation audit):** committed in `a3c6ded` and pushed to `main` on 2026-11-28 19:41 (owner instruction "commit and push into main"); statements below that say "uncommitted" describe the state when this report was written. Follow-up fixes from the consolidation audit are uncommitted pending owner approval (see `HOME_GENIES_PROGRAMME_03E_REPORT.md` §9).
+
 Uncommitted, local only, on `programme-03-payments-finance` @ `0d77886`. Each correction is isolated to its module. Tested with
 dedicated backend suites, frontend unit tests, the full regression, and browser checks at desktop 1366 and mobile 390 (12 / 12 pass,
 screenshots reviewed). An independent security review covered all six (no Critical / High; findings below).

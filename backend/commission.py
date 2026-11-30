@@ -234,7 +234,9 @@ async def resume_distribution(order_id: str) -> dict:
     plan = await db.commission_plans.find_one({"_id": order_id}, {"_id": 0})
     if not plan:
         return {"credited": 0, "reason": "no_plan"}
-    order = await db.orders.find_one({"id": order_id}, {"_id": 0, "payment_method": 1, "payment_status": 1, "cod_collection": 1})
+    # pre-P03-F audit F1: `cod_excess_paise` is part of the COD proof since Programme 03-E (excess recorded as owed back)
+    order = await db.orders.find_one({"id": order_id}, {"_id": 0, "payment_method": 1, "payment_status": 1, "cod_collection": 1,
+                                                        "cod_excess_paise": 1})
     if (order or {}).get("payment_method") == "cod" and not collection_is_proven(order):
         # resume is reached from the release cron and the refund path too; neither may finish a distribution that the
         # COD proof rule would refuse. The incomplete plan stays visible to wallet_reconcile for operator review.

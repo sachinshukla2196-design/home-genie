@@ -126,7 +126,8 @@ async def completion_audit(limit_report: int = 200) -> dict:
            "paid_without_plan": [], "paid_vendor_groups_without_sale": []}
     q = {"payment_status": {"$in": list(PAID)}, "needs_refund": {"$ne": True}, "status": {"$ne": "cancelled"}}
     async for o in db.orders.find(q, {"_id": 0, "id": 1, "order_number": 1, "seller_user_id": 1, "user_id": 1, "payment_method": 1,
-                                      "commissions_paid": 1, "fulfilments": 1, "cod_collection": 1, "payment_status": 1}).sort("id", 1):
+                                      "commissions_paid": 1, "fulfilments": 1, "cod_collection": 1, "payment_status": 1,
+                                      "cod_excess_paise": 1}).sort("id", 1):
         seller = o.get("seller_user_id") and o.get("seller_user_id") != o.get("user_id")
         if seller and not o.get("commissions_paid") and len(out["paid_without_plan"]) < limit_report:
             from cod_rules import collection_is_proven

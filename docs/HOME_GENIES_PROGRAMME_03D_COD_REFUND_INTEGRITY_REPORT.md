@@ -1,5 +1,7 @@
 # HOME GENIES — Programme 03-D: COD refund-state integrity, open-hold cancellation, excess cash, COD state audit
 
+**Status (2026-11-30, pre-P03-F consolidation audit):** committed in `a3c6ded` and pushed to `main` on 2026-11-28 19:41 (owner instruction "commit and push into main"); statements below that say "uncommitted" describe the state when this report was written. Follow-up fixes from the consolidation audit are uncommitted pending owner approval (see `HOME_GENIES_PROGRAMME_03E_REPORT.md` §9).
+
 Date: 2026-11-28 · Repository `/home/guru/Desktop/home-genie` · Branch **`programme-03-payments-finance`** @ `0d77886`
 (= `main` = `origin/main` = `origin/programme-03-payments-finance`; no branch moved) · Working tree **uncommitted** (Programme 03-C
 work preserved, 03-D added on top). Checkpoint: `~/home-genie-checkpoints/hg-20261128-1557-pre-p03d-full-worktree.tar.gz` (3,406

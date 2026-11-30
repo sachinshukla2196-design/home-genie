@@ -26,6 +26,7 @@ import db_indexes  # noqa: E402
 import shop_routes  # noqa: E402
 import finance_routes  # noqa: E402
 import returns_routes  # noqa: E402
+import order_completion  # noqa: E402
 import reconciliation  # noqa: E402
 from cod_rules import expected_cod_paise, unsupplied_goods_paise  # noqa: E402
 from core import db, hash_password, create_token, now_iso, new_id  # noqa: E402
@@ -612,3 +613,49 @@ def test_a5_a_booked_but_unconfirmed_case_is_not_counted_twice(c):
     assert _run(c, lambda: db.refund_cases.find_one({"id": a["id"]}))["status"] == "initiated"   # crash before the case confirm
     b, _ = _open(c, o, total, f"after:{o['id']}")
     assert b["amount_paise"] == total - 50000                                  # old code: total - 100000 (counted twice)
+
+
+# ======================================================================== pre-P03-F consolidation audit fixes
+def test_f1_commission_is_credited_on_an_excess_cash_order(c):
+    """Audit F1 (Medium, introduced in a3c6ded): the commission proof read a trimmed order without `cod_excess_paise`, so an
+    excess-cash COD order froze its plan but never credited a commission. Commission is on the goods supplied (amount due)."""
+    o = _order(c, two=False)
+    total = _get(c, o["id"])["total_paise"]
+    _collect(c, o, paise=total + 3000)
+    assert _resolve(c, o, total + 3000, resolution="confirm_excess").status_code == 200
+    plan = _run(c, lambda: db.commission_plans.find_one({"_id": o["id"]}, {"_id": 0}))
+    comms = _run(c, lambda: db.commissions.find({"order_id": o["id"]}, {"_id": 0}).to_list(None))
+    assert plan and plan.get("completed_at") and comms, (plan, comms)
+    assert plan["base_paise"] == _get(c, o["id"])["subtotal_paise"]          # goods only - the excess earns nothing
+    audit = _run(c, lambda: order_completion.completion_audit())
+    assert o["order_number"] not in str(audit.get("paid_without_plan", []))
+
+
+def test_f3_no_collection_audit_is_invented_for_a_cancelled_order_outcome(c):
+    o, total = _held_cancelled(c)
+    assert _close(c, o, (total - 3000) / 100).status_code == 200
+    _run(c, lambda: db.orders.update_one({"id": o["id"]}, {"$set": {"cod_collection.recorded_at": OLD}}))   # past the audit lease
+    for _ in range(2):
+        r = c.post(f"/api/orders/{o['id']}/cod-collected", headers=_hdr("adm"), json=_body(total - 3000))
+        assert r.status_code in (200, 400, 409)
+    assert _audits(c, o["id"], "cod_collected") == 0                           # old code: a "recovered" cod_collected record
+
+
+def test_f4_a_dry_run_never_skips_records_before_a_live_checkpoint(c):
+    o = _paid(c)
+    _run(c, lambda: db.orders.update_one({"id": o["id"]}, {"$set": {"status": "cancelled", "refund_due_cancel": True}}))
+    _run(c, lambda: db.job_checkpoints.update_one({"_id": "refund_obligations_cancel"}, {"$set": {"last_key": "ffffffff"}}, upsert=True))
+    before = _fingerprint(c)
+    d = _run(c, lambda: reconciliation.refunds())
+    assert _fingerprint(c) == before
+    assert d["checks"]["obligations_without_case"] >= 1                         # old code: resumed after "ffffffff" and saw nothing
+    _run(c, lambda: db.job_checkpoints.delete_one({"_id": "refund_obligations_cancel"}))
+    _sweep(c)
+
+
+def test_f7_a_legacy_fully_refunded_cancelled_collection_is_not_flagged(c):
+    o = _paid(c)
+    g = _get(c, o["id"])
+    _run(c, lambda: db.orders.update_one({"id": o["id"]}, {"$set": {"status": "cancelled", "payment_status": "refunded",
+                                                                    "refunded_paise": g["cod_collected_paise"]}}))
+    assert "cancelled_cod_collection_without_obligation" not in _issues(_cod(c), o["id"])

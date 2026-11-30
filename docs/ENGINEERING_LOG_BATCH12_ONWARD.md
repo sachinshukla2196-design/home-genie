@@ -636,3 +636,11 @@ pre-03-E record instead; assertions unchanged.
 ## Final verification
 Dedicated 03-E 23 / 23 (17 / 18 fail on pre-03-E code); V6 suites 90; full regression 86 suites **1,919 passed / 1 failed** (unexplained,
 14 / 14 re-runs pass, P03E-FLAKY-02); live 96 / 6; frontend quality `CI=true` exit 0 (67 / 67); browser 12 / 12 desktop + mobile.
+
+# Pre-P03-F consolidation audit of `a3c6ded` (2026-11-30)
+Found the changeset already committed and pushed (`a3c6ded`, 2026-11-28, owner instruction); audited it post-commit. Two fresh
+independent audits: no Critical / High. Fixed (uncommitted, pending approval), each with a test that fails on `a3c6ded`: F1 commission
+on excess-cash orders (Medium, introduced), F3 false collection audit on cancelled outcomes, F4 dry-run reconciliation skipping
+records, F7 legacy false positive. Documents corrected (commit status; OD-01 / OD-02 approved · implemented · tested · documented).
+Flaky test investigation: see the 03-E report §9 and the final audit report.
+

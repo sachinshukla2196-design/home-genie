@@ -348,6 +348,7 @@ async def cod() -> dict:
             "cod_collection": 1, "cod_collected_paise": 1, "cod_expected_paise": 1, "cod_discrepancy": 1, "cod_short_collected": 1,
             "total_paise": 1, "total": 1, "fulfilments": 1, "items": 1, "prices_include_gst": 1, "subtotal": 1, "subtotal_paise": 1,
             "cod_fee_paise": 1, "refund_due_cancel": 1, "needs_refund": 1, "cod_collection_audited": 1, "cod_excess_paise": 1,
+            "refunded_paise": 1, "refunded_amount": 1,
             "cod_excess_due": 1}
     per_vendor = {(g["_id"]["o"], g["_id"]["v"]): g["n"] for g in await db.vendor_ledger.aggregate([
         {"$match": {"type": {"$in": ["SALE_COLLECTED", "SALE_REVERSAL", "REFUND"]}, "order_id": {"$type": "string"}}},
@@ -403,7 +404,8 @@ async def cod() -> dict:
             if after:
                 c["cod_resolved_after_cancellation"] += 1
                 issues.append(_cod_issue("critical", "cod_resolved_after_cancellation", "finance_review_reverse_collection", o, amount=got))
-            elif not obligation:
+            elif not obligation and paise_of(o, "refunded_paise", "refunded_amount") < (got or 0):
+                # pre-P03-F audit F7: a legacy one-step refund returned the cash without a case - nothing is owed
                 c["cancelled_cod_collection_without_obligation"] += 1
                 issues.append(_cod_issue("critical", "cancelled_cod_collection_without_obligation", "open_refund_obligation", o, amount=got))
         if rec and (rec.get("collected_paise") != got or rec.get("expected_paise") != o.get("cod_expected_paise")):
