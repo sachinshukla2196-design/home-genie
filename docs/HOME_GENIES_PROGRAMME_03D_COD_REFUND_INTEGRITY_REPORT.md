@@ -2,6 +2,11 @@
 
 **Status (2026-11-30, pre-P03-F consolidation audit):** committed in `a3c6ded` and pushed to `main` on 2026-11-28 19:41 (owner instruction "commit and push into main"); statements below that say "uncommitted" describe the state when this report was written. Follow-up fixes from the consolidation audit are uncommitted pending owner approval (see `HOME_GENIES_PROGRAMME_03E_REPORT.md` §9).
 
+**Programme 03-F note (2026-12-04, uncommitted):** under owner-approved P03E-R06 the F1 case opened before the cash now reserves ₹0 and is
+counted as `liabilities_awaiting_cash` (informational) instead of being reported as `liability_without_money_in`; the one assertion of
+`test_f1_…` that expected that report was changed accordingly (policy-driven; the refusal to start the refund before cash is unchanged and
+still asserted). See `HOME_GENIES_PROGRAMME_03F_REPORT.md`.
+
 Date: 2026-11-28 · Repository `/home/guru/Desktop/home-genie` · Branch **`programme-03-payments-finance`** @ `0d77886`
 (= `main` = `origin/main` = `origin/programme-03-payments-finance`; no branch moved) · Working tree **uncommitted** (Programme 03-C
 work preserved, 03-D added on top). Checkpoint: `~/home-genie-checkpoints/hg-20261128-1557-pre-p03d-full-worktree.tar.gz` (3,406

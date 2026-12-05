@@ -36,6 +36,7 @@ def test_every_frontend_role_set_matches_its_backend_rule():
         "contentEditor": [set(core.VENDOR_ADMIN_ROLES)],
         "vendorApplications": [set(vendor_applications.VIEW_ROLES)],
         "superAdmin": [{"super_admin"}],
+        "returnWindow": [set(core.RETURN_WINDOW_ROLES)],
     }
     assert set(fe) == set(backend), (sorted(fe), sorted(backend))
     for name, rules in backend.items():

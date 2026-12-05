@@ -298,3 +298,116 @@ def test_eligible_detail_matches_the_existing_eligibility_numbers(c):
         e, held = _run(c, lambda: L._eligible_paise(vid))
         assert (e, held) == (d["eligible_paise"], d["held_orders"])
         assert d["eligible_paise"] == d["non_order_paise"] + sum(x["amount_paise"] for x in d["eligible"])
+
+
+# ======================================================================== Programme 03-F: settlement balance pin (P03E-R09)
+def test_p03f_balance_change_during_payment_records_nothing(c, monkeypatch):
+    """A refund posted for the vendor between the balance check and the 'paid' write used to be paid over. The pin re-checks under
+    the payment lease (the settlement still `approved`) and records nothing when it no longer fits; finance sees why (audit)."""
+    import finance_routes
+    import ledger as L
+    _vendor(c, "pin")
+    _money(c, "pin", 1000)
+    r = _create(c, "pin")
+    assert r.status_code == 200, r.text
+    sid = r.json()["id"]
+    assert _act(c, sid, "fin2", "approve").status_code == 200
+    amount = _doc(c, sid)["amount_paise"]
+    state = {"claimed": False, "injected": False}
+    real_bal = L.balances
+
+    async def balances_after_a_refund_lands(vid):
+        # the refund is posted right after the 'paid' claim (the hook below marks that moment), before the pin's re-check
+        if state["claimed"] and not state["injected"]:
+            state["injected"] = True
+            await db.vendor_ledger.insert_one({"id": new_id(), "vendor_id": S["vpin"]["id"], "type": L.REFUND, "amount_paise": -amount,
+                                               "source_key": f"pin-refund:{sid}", "posted_at": now_iso()})
+        return await real_bal(vid)
+    monkeypatch.setattr(finance_routes, "_settle_fault",
+                        lambda p, **k: state.__setitem__("claimed", True) if p == "settle_after_paid_claim" else None, raising=False)
+    monkeypatch.setattr(L, "balances", balances_after_a_refund_lands)
+    r = _act(c, sid, "fin3", "mark_paid", reference="UTR-PIN-1")
+    monkeypatch.setattr(L, "balances", real_bal)
+    assert state["injected"], "the refund must land inside the payment"
+    assert r.status_code == 409, r.text
+    d = _doc(c, sid)
+    assert d["status"] == "approved" and not d.get("paid_by") and not d.get("reference")
+    assert not _run(c, lambda: db.vendor_ledger.find_one({"source_key": f"settle:{sid}"}))          # nothing recorded as paid
+    assert _run(c, lambda: db.audit_logs.find_one({"entity_id": sid, "action": "settlement_pay_refused"}))
+    # the refund is removed (it was injected); the settlement now pays exactly once
+    _run(c, lambda: db.vendor_ledger.delete_one({"source_key": f"pin-refund:{sid}"}))
+    assert _act(c, sid, "fin3", "mark_paid", reference="UTR-PIN-2").status_code == 200
+    assert _run(c, lambda: db.vendor_ledger.count_documents({"source_key": f"settle:{sid}"})) == 1
+    assert _act(c, sid, "fin3", "mark_paid", reference="UTR-PIN-3").status_code in (400, 409)
+
+
+def _lease_then_crash(c, monkeypatch, key, who="fin3", ref="UTR-LEASE-1"):
+    """Mark paid, crashing right after the payment lease is taken (before the balance re-check / the paid write)."""
+    import finance_routes
+
+    class Crash(Exception):
+        pass
+
+    def boom(p, **k):
+        if p == "settle_after_paid_claim":
+            raise Crash(p)
+    _vendor(c, key)
+    _money(c, key, 1000)
+    r = _create(c, key)
+    assert r.status_code == 200, r.text
+    sid = r.json()["id"]
+    assert _act(c, sid, "fin2", "approve").status_code == 200
+    monkeypatch.setattr(finance_routes, "_settle_fault", boom, raising=False)
+    with pytest.raises(Crash):
+        _act(c, sid, who, "mark_paid", reference=ref)
+    monkeypatch.undo()
+    return sid
+
+
+def test_p03f_audit_a_payment_in_progress_blocks_every_other_transition_and_the_sweep(c, monkeypatch):
+    """03-F audit finding 1: while a payment holds its lease the settlement stays the vendor's one open settlement (no second one
+    can be requested), cannot be rejected / failed / paid by anyone else, and the posting sweep records nothing for it."""
+    import finance_routes
+    sid = _lease_then_crash(c, monkeypatch, "lease1")
+    d = _doc(c, sid)
+    assert d["status"] == "approved" and d["paying"]["by"] == S["fin3"]["id"] and not d.get("paid_by")
+    assert _act(c, sid, "fin", "reject", note="Changed my mind").status_code == 409
+    assert _act(c, sid, "fin", "fail", note="Bank bounced it").status_code == 409
+    assert _act(c, sid, "fin", "mark_paid", reference="UTR-OTHER").status_code == 409
+    assert _create(c, "lease1").status_code != 200                                # still the one open settlement
+    assert _run(c, lambda: db.settlements.count_documents({"vendor_id": S["vlease1"]["id"], "status": {"$in": ["requested", "approved"]}})) == 1
+    _run(c, lambda: finance_routes.reconcile_settlements())
+    assert not _run(c, lambda: db.vendor_ledger.find_one({"source_key": f"settle:{sid}"}))
+    assert _doc(c, sid)["status"] == "approved"
+
+
+def test_p03f_audit_a_crashed_payment_lease_expires_and_the_settlement_pays_once(c, monkeypatch):
+    import finance_routes
+    sid = _lease_then_crash(c, monkeypatch, "lease2")
+    past = "2000-01-01T00:00:00+00:00"
+    _run(c, lambda: db.settlements.update_one({"id": sid}, {"$set": {"paying.at": past}}))      # the lease has run out
+    r = _act(c, sid, "fin", "mark_paid", reference="UTR-LEASE-2")
+    assert r.status_code == 200, r.text
+    d = _doc(c, sid)
+    assert d["status"] == "paid" and d["paid_by"] == S["fin"]["id"] and d["reference"] == "UTR-LEASE-2" and "paying" not in d
+    _run(c, lambda: finance_routes.reconcile_settlements())
+    assert _run(c, lambda: db.vendor_ledger.count_documents({"source_key": f"settle:{sid}"})) == 1
+    assert _act(c, sid, "fin3", "mark_paid", reference="UTR-LEASE-3").status_code in (400, 409)
+
+
+def test_p03f_audit_recon_reports_a_settlement_payment_whose_settlement_is_not_paid(c):
+    import reconciliation
+    import ledger as L
+    _vendor(c, "orph")
+    _money(c, "orph", 1000)
+    r = _create(c, "orph")
+    sid = r.json()["id"]
+    assert _act(c, sid, "fin2", "approve").status_code == 200
+    _run(c, lambda: db.vendor_ledger.insert_one({"id": new_id(), "vendor_id": S["vorph"]["id"], "type": L.SETTLEMENT_PAID,
+                                                 "amount_paise": -100, "source_key": f"settle:{sid}", "posted_at": now_iso()}))
+    try:
+        d = _run(c, lambda: reconciliation.settlements())
+        assert d["checks"]["ledger_payment_without_paid_settlement"] >= 1 and d["status"] == "attention"
+        assert any(i.get("settlement_id") == sid and i["issue"] == "ledger_payment_without_paid_settlement" for i in d["issues"])
+    finally:
+        _run(c, lambda: db.vendor_ledger.delete_one({"source_key": f"settle:{sid}"}))

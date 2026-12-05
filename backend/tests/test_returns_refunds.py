@@ -285,7 +285,12 @@ def test_failed_refunds_can_be_retried_and_every_transition_is_validated(c):
     assert _act(c, "fin", cid, "fail", note="Bank transfer bounced").json()["status"] == "failed"
     assert _act(c, "fin", cid, "retry", method="upi").json()["status"] == "initiated"
     assert _act(c, "fin", cid, "resolve", note="x").status_code == 400
-    assert _act(c, "fin", cid, "resolve", note="Customer withdrew the complaint").json()["outcome"] == "no_refund"
+    # owner-approved P0-02: closing without a refund is requested by one finance admin and applied only after a different one
+    # approves it (it was a single step before)
+    req = _act(c, "fin", cid, "resolve", note="Customer withdrew the complaint").json()
+    assert req["status"] == "pending_approval" and _cases(c, id=cid)[0]["status"] == "initiated"
+    assert c.post(f"/api/admin/finance/approvals/{req['approval']['id']}/approve", headers=_hdr(S["admin"]["id"]), json={"note": ""}).status_code == 200
+    assert _cases(c, id=cid)[0]["outcome"] == "no_refund"
     assert _act(c, "plain", cid, "initiate").status_code == 400                                  # terminal
     assert _act(c, "plain", "nope", "initiate").status_code == 404
 
@@ -368,7 +373,11 @@ def test_the_return_window_is_configurable_and_enforced_server_side(c):
         assert r.status_code == 400 and "7 days" in r.json()["detail"]
         assert pol("supp", window_days=30).status_code == 403                                 # support admins cannot change policy
         assert pol("ua", window_days=30).status_code == 403
-        assert pol("admin", window_days=30, excluded_categories=[]).status_code == 200
+        # owner-approved D-05: only a super admin changes the window, and only with a reason; an admin keeps the other fields
+        assert pol("plain", window_days=30, excluded_categories=[], reason="Owner asked for 30 days").status_code == 403
+        assert pol("admin", window_days=30, excluded_categories=[]).status_code == 400                       # no reason
+        assert pol("plain", excluded_categories=[]).status_code == 200                                    # window untouched
+        assert pol("admin", window_days=30, excluded_categories=[], reason="Owner asked for 30 days").status_code == 200
         assert _return(c, o, [(p, 1)]).status_code == 200                                     # now inside the 30-day window
         assert pol("admin", window_days=30, enabled=False).status_code == 200
         assert _return(c, o, [(p, 1)]).status_code == 400
@@ -377,7 +386,7 @@ def test_the_return_window_is_configurable_and_enforced_server_side(c):
         assert pol("admin", window_days=30, enabled=True, excluded_categories=["Sarees"]).status_code == 200
         assert "not eligible" in _return(c, o, [(p, 1)]).json()["detail"]                    # excluded category
     finally:
-        pol("admin", window_days=7, enabled=True, excluded_categories=[])                     # never leak policy into other tests
+        pol("admin", window_days=7, enabled=True, excluded_categories=[], reason="Reset after the test")     # never leak policy into other tests
 
 
 def test_a_mixed_vendor_return_request_is_split_per_vendor(c):

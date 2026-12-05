@@ -644,3 +644,51 @@ on excess-cash orders (Medium, introduced), F3 false collection audit on cancell
 records, F7 legacy false positive. Documents corrected (commit status; OD-01 / OD-02 approved · implemented · tested · documented).
 Flaky test investigation: see the 03-E report §9 and the final audit report.
 
+# Programme 03-F — financial integrity close-out (2026-12-04)
+Uncommitted, on `programme-03-payments-finance` over `e105623`. Report: `HOME_GENIES_PROGRAMME_03F_REPORT.md`.
+
+## What was built
+- **P03E-R06 (owner-approved: "Approved: wait for actual COD cash collection before reserving refund money.")** — COD cases opened before the cash reserve ₹0 (`awaiting_cash` hold with `requested_paise`); activated up to the collected room when the cash is confirmed (compare-and-set), the case lowered to it; crash repair; COD only; reconciliation counts waiting cases.
+- **Settlement balance pin (P03E-R09)** — payment lease (`paying`) while `approved`, balance re-check, conditional `paid`, then the ledger entry; reverse reconciliation check `ledger_payment_without_paid_settlement`.
+- **P03E-R07** re-reserve after insert; **P03-A07** transient approval refusals retryable; **P03-A09** manual payment never auto-targets a cancelled order, and is post-checked; **P03F-R07** lost COD audit record recovered on retry; **P03F-R05** made visible.
+- **Independent audit (no Critical / High):** A1–A3 (Medium) and A4–A7a (Low) fixed, each with a test failing on the prior code; A7b registered.
+- **Reconciliation dry run** on a synthetic production-shaped dataset (about 1,000 orders, 25 seeded findings, a live checkpoint mid-way): read-only, complete, reproducible.
+- **Flaky tests:**
+  - P03C-FLAKY-01 — shared submission fingerprint of identical carts;
+  - P03E-FLAKY-02 — MongoDB TTL monitor deleting already-expired test submission claims inside read-only comparison windows; shared `tests/fingerprint_util.py`.
+
+  Both root-caused and fixed.
+
+## Existing tests changed
+- `test_p03d…::test_f1`: one assertion, policy-driven (R06).
+- `test_stock_recovery`: distinct addresses, plus a new identical-cart invariant test.
+- `test_p03b…::test_recon_clean_state…`: failure messages only.
+- Seven fingerprint helpers: now use the shared helper (no assertion removed).
+- `test_p03_settlement_snapshot`: the pin test was renamed when the design changed to the lease.
+
+## Final verification
+- Full regression: 88 suites, **1,949 passed / 0 failed / 0 skipped**.
+- Live suites: 96 passed / 6 skipped.
+- Frontend quality: exit 0 (67 / 67).
+- pyflakes: no new warnings.
+- Not committed.
+- **Verdict:** Programme 03 not complete — owner decisions D-05 (or accept P03-A05), P0-02, P03B-OD-02.
+
+# Programme 03 decision close-out — D-05, P0-02, P03B-OD-02 (2026-12-05)
+Uncommitted, on `programme-03-payments-finance` over `e105623` (with the uncommitted 03-F work). Report:
+`HOME_GENIES_PROGRAMME_03_DECISION_CLOSEOUT_REPORT.md`.
+
+## What was built
+- **D-05** — return window (both settings) changed only by `core.RETURN_WINDOW_ROLES` (super_admin), with a reason; history written with the value, `return_window_changed` audit, compare-and-set; Settings screen reason field / lock.
+- **P0-02** — `financial_approvals` kinds `refund_writeoff` (close without refund) and `duplicate_refund`; requester ≠ approver; write-off pinned to the state the requester saw; idempotent after a crash; lowered case amounts recorded, audited and shown.
+- **P03B-OD-02** — `refund_coverage` recorded by G1 / late / G2; `reopen:` case for the covered part when a covering case is written off (claim by compare-and-set, unique key, reservation cap); notification, audit, Refunds badge, reconciliation `obligations_to_reopen`, sweep; index `orders_refund_coverage_open`.
+- **Independent review** (read-only agent): no Critical; A1 High (pre-existing, made worse), A2–A3 Medium, A4–A7 Low — all fixed, each with a test that fails when its fix is reverted.
+
+## Existing tests changed
+Policy-driven only (write-offs / duplicate refunds now need a second finance admin; the window is a super-admin change with a reason);
+no assertion removed; the 03-F F-R05 test split into "re-opened" + "legacy coverage still reported".
+
+## Final verification
+- Full regression: 89 suites, **1,974 passed / 0 failed / 0 skipped**.
+- Live suites: 96 passed / 6 skipped. Frontend quality: exit 0 (67 / 67). pyflakes: no new warnings. Browser check: 19 / 19.
+- Not committed. **Verdict:** Programme 03 meets its documented closure criteria; awaiting owner review and commit approval; deployment gated by P1-01.

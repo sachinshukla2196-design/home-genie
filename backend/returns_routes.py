@@ -19,7 +19,8 @@ from pydantic import BaseModel, Field, field_validator
 from pymongo.errors import DuplicateKeyError
 
 import ledger as L
-from core import db, now_iso, new_id, get_current_user, require_admin, log_audit, create_notification, next_sequence
+from core import (db, now_iso, new_id, get_current_user, require_admin, log_audit, create_notification, next_sequence,
+                  return_window_change_entry)
 from money import to_paise, paise_to_float, paise_of, mul_ratio
 from pagination import clamp_page, page_meta
 from stock import PRE_DISPATCH, intent, run_intents, restock_returned_lines, reserve_replacement
@@ -67,9 +68,11 @@ async def _notify_admins(title: str, msg: str, meta: dict = None, roles=("super_
 # ================================================================== policy (admin)
 class PolicyIn(BaseModel):
     enabled: bool = True
-    window_days: int = Field(default=7, ge=0, le=90)
+    # D-05: omitted = keep the current window (so editing the other policy fields never touches it by accident)
+    window_days: Optional[int] = Field(default=None, ge=0, le=90)
     excluded_categories: List[str] = []
     notes: str = Field(default="", max_length=500)
+    reason: str = Field(default="", max_length=300)      # D-05: required when the window changes
 
 
 @router.get("/returns/policy")
@@ -82,12 +85,34 @@ async def public_policy(user: dict = Depends(get_current_user)):
 async def set_policy(body: PolicyIn, request: Request, admin: dict = Depends(require_admin)):
     if admin.get("role") not in POLICY_ROLES:
         raise HTTPException(status_code=403, detail="Only a super admin can change the returns policy.")
-    old = await get_returns_policy()
-    new = {**old, **body.model_dump(), "provisional": False, "version": old.get("version", 0) + 1, "updated_by": admin["id"], "updated_at": now_iso()}
-    await db.returns_policy.update_one({"id": POLICY_ID}, {"$set": new}, upsert=True)
+    stored = await db.returns_policy.find_one({"id": POLICY_ID}, {"_id": 0})
+    old = stored or dict(DEFAULT_POLICY)
+    fields = body.model_dump(exclude={"reason"})
+    if fields["window_days"] is None:
+        fields["window_days"] = old.get("window_days")
+    entry = None
+    if fields["window_days"] != old.get("window_days"):
+        # OWNER-APPROVED D-05: only the authorised role, with a reason; the history entry is written in the SAME update as the new
+        # window (so the record cannot be lost to a crash before the audit log), then audited.
+        entry = return_window_change_entry(admin, "returns_policy.window_days", old.get("window_days"), fields["window_days"], body.reason)
+    new = {**old, **fields, "provisional": False, "version": old.get("version", 0) + 1, "updated_by": admin["id"], "updated_at": now_iso()}
+    new.pop("window_history", None)
+    update = {"$set": new, **({"$push": {"window_history": entry}} if entry else {})}
+    if stored:
+        # compare-and-set on the version: two concurrent edits never silently overwrite each other
+        ver = {"version": stored["version"]} if "version" in stored else {"version": {"$exists": False}}
+        r = await db.returns_policy.update_one({"id": POLICY_ID, **ver}, update)
+        if r.matched_count != 1:
+            raise HTTPException(status_code=409, detail="The returns policy was just changed by someone else. Refresh and try again.")
+    else:
+        await db.returns_policy.update_one({"id": POLICY_ID}, update, upsert=True)
     await log_audit(admin, "returns_policy_changed", "returns_policy", POLICY_ID, old_value={k: old.get(k) for k in ("enabled", "window_days")},
-                    new_value={k: new[k] for k in ("enabled", "window_days", "excluded_categories")}, request=request)
-    return new
+                    new_value={**{k: new[k] for k in ("enabled", "window_days", "excluded_categories")},
+                               **({"reason": entry["reason"]} if entry else {})}, request=request)
+    if entry:
+        await log_audit(admin, "return_window_changed", "returns_policy", POLICY_ID, old_value={"window_days": entry["old"]},
+                        new_value={"window_days": entry["new"], "reason": entry["reason"], "setting": entry["setting"]}, request=request)
+    return await get_returns_policy()
 
 
 def _fault(point: str, **ctx):
@@ -119,28 +144,45 @@ async def reserve_refund_hold(order_id: str, key: str, amount_paise: int, kind: 
         o = await db.orders.find_one({"id": order_id}, {"_id": 0, "id": 1, "total_paise": 1, "total": 1, "payment_method": 1,
                                                         "cod_collected_paise": 1, "cod_excess_paise": 1, "refunded_paise": 1,
                                                         "refunded_amount": 1, "refund_holds": 1, "refund_hold_version": 1,
-                                                        "refund_event_ids": 1})
+                                                        "refund_event_ids": 1, "payment_status": 1})
         if not o:
             return 0
         held = next((h for h in o.get("refund_holds") or [] if h.get("key") == key), None)
         if held:
             return int(held["amount_paise"])
+        ver = o.get("refund_hold_version")
+        ver_flt = {"refund_hold_version": ver} if ver is not None else {"refund_hold_version": {"$exists": False}}
+        # Programme 03-F (audit finding 2): "is the money in" and "how much is refundable" come from this ONE read, and the write is
+        # pinned to it - recording COD cash does not move `refund_hold_version`, so without the pin a reservation computed before
+        # the cash was recorded could be written after it (e.g. the order total against a smaller amount collected).
+        ver_flt.update({"payment_status": o.get("payment_status"), "cod_collected_paise": o.get("cod_collected_paise")})
+        if o.get("payment_method") == "cod" and o.get("payment_status") not in MONEY_IN_STATES:
+            # Programme 03-F (owner-approved P03E-R06, COD only): before the COD cash is actually confirmed the case
+            # is tracked but reserves NOTHING; the requested amount is kept and reserved, up to the cash actually collected, only
+            # when the cash is recorded (`sync_refund_holds`). Expected COD cash is never treated as refundable money.
+            res = await db.orders.update_one(
+                {"id": order_id, "refund_holds.key": {"$ne": key}, **ver_flt},
+                {"$push": {"refund_holds": {"key": key, "amount_paise": 0, "requested_paise": int(amount_paise), "kind": kind,
+                                            "awaiting_cash": True, "at": now_iso()}},
+                 "$inc": {"refund_hold_version": 1}})
+            if res.modified_count == 1:
+                return 0
+            continue
         keys = {h.get("key") for h in o.get("refund_holds") or []}
         booked = set(o.get("refund_event_ids") or [])
         legacy = sum(c["amount_paise"] for c in await db.refund_cases.find(
             {"order_id": order_id, "status": {"$in": OPEN_CASE_STATES}},
             {"_id": 0, "amount_paise": 1, "source_key": 1, "confirming_reference": 1}).to_list(200)
             if c.get("source_key") not in keys                 # open cases from before reservations existed still count ...
+            and c.get("source_key") != key                     # ... except the case this reservation is FOR (03-F audit #4) ...
             and f"{order_id}:refund:{c.get('confirming_reference')}" not in booked)   # ... unless already booked (E5 audit #5)
         room = refundable_total_paise(o, paise_of(o, "total_paise", "total")) - paise_of(o, "refunded_paise", "refunded_amount") \
             - _holds_sum(o) - legacy
         amt = min(int(amount_paise), room)
         if amt <= 0:
             return 0
-        ver = o.get("refund_hold_version")
         res = await db.orders.update_one(
-            {"id": order_id, "refund_holds.key": {"$ne": key},
-             **({"refund_hold_version": ver} if ver is not None else {"refund_hold_version": {"$exists": False}})},
+            {"id": order_id, "refund_holds.key": {"$ne": key}, **ver_flt},
             {"$push": {"refund_holds": {"key": key, "amount_paise": amt, "kind": kind, "at": now_iso()}},
              "$inc": {"refund_hold_version": 1}})
         if res.modified_count == 1:
@@ -148,15 +190,77 @@ async def reserve_refund_hold(order_id: str, key: str, amount_paise: int, kind: 
     raise HTTPException(status_code=409, detail="Refunds on this order are changing right now. Please try again.")
 
 
+MONEY_IN_STATES = ("paid", "partially_refunded", "refunded")
+
+
+async def _activate_awaiting_hold(order_id: str, h: dict) -> int:
+    """P03E-R06: the order's money is now in - reserve the waiting case's request, up to what is actually left (compare-and-set),
+    then lower the case to what was reserved (never raised). Idempotent: only a hold still marked awaiting_cash is activated."""
+    from cod_rules import refundable_total_paise
+    for _ in range(8):
+        o = await db.orders.find_one({"id": order_id}, {"_id": 0})
+        cur = next((x for x in o.get("refund_holds") or [] if x.get("key") == h["key"]), None)
+        if not cur or not cur.get("awaiting_cash"):
+            return 0
+        keys = {x.get("key") for x in o.get("refund_holds") or []}
+        booked = set(o.get("refund_event_ids") or [])
+        legacy = sum(c["amount_paise"] for c in await db.refund_cases.find(
+            {"order_id": order_id, "status": {"$in": OPEN_CASE_STATES}},
+            {"_id": 0, "amount_paise": 1, "source_key": 1, "confirming_reference": 1}).to_list(200)
+            if c.get("source_key") not in keys and f"{order_id}:refund:{c.get('confirming_reference')}" not in booked)
+        room = refundable_total_paise(o, paise_of(o, "total_paise", "total")) - paise_of(o, "refunded_paise", "refunded_amount") \
+            - _holds_sum(o) - legacy
+        amt = max(0, min(int(cur.get("requested_paise") or 0), room))
+        ver = o.get("refund_hold_version")
+        res = await db.orders.update_one(
+            {"id": order_id, "refund_hold_version": ver, "refund_holds": {"$elemMatch": {"key": h["key"], "awaiting_cash": True}}},
+            {"$set": {"refund_holds.$.amount_paise": amt, "refund_holds.$.awaiting_cash": False, "refund_holds.$.activated_at": now_iso()},
+             "$inc": {"refund_hold_version": 1}})
+        if res.modified_count != 1:
+            continue
+        _fault("activate_after_hold", order_id=order_id, key=h["key"])
+        case = await db.refund_cases.find_one({"source_key": h["key"]}, {"_id": 0, "id": 1, "amount_paise": 1, "status": 1})
+        if case and case["status"] in OPEN_CASE_STATES:
+            now = now_iso()
+            lowered = int(case["amount_paise"]) > amt
+            await db.refund_cases.update_one(
+                {"id": case["id"], "amount_paise": case["amount_paise"], "status": {"$in": OPEN_CASE_STATES}},
+                {"$set": {"amount_paise": min(amt, int(case["amount_paise"])), "updated_at": now}, "$unset": {"awaiting_cash": ""},
+                 "$push": {"events": {"status": case["status"], "at": now, "by": "system",
+                                      "note": f"Cash recorded: {min(amt, int(case['amount_paise']))} paise reserved"
+                                              + (f" of {case['amount_paise']} requested" if lowered else "")}}})
+        return 1
+    raise HTTPException(status_code=409, detail="Refunds on this order are changing right now. Please try again.")
+
+
 async def sync_refund_holds(order_id: str, dry_run: bool = False) -> int:
     """Bring the order's reservations in line with its cases (idempotent; only ever releases or shrinks): an open case keeps a
     hold of exactly its amount; a confirmed / resolved case keeps none; a hold whose case was never created is dropped after
     HOLD_ORPHAN_SECONDS. Returns how many holds changed."""
-    o = await db.orders.find_one({"id": order_id}, {"_id": 0, "refund_holds": 1})
+    o = await db.orders.find_one({"id": order_id}, {"_id": 0, "refund_holds": 1, "payment_status": 1})
     changed = 0
     cutoff = (datetime.now(timezone.utc) - timedelta(seconds=HOLD_ORPHAN_SECONDS)).isoformat()
+    money_in = (o or {}).get("payment_status") in MONEY_IN_STATES
     for h in (o or {}).get("refund_holds") or []:
         c = await db.refund_cases.find_one({"source_key": h["key"]}, {"_id": 0, "status": 1, "amount_paise": 1})
+        if h.get("awaiting_cash") and money_in and c is not None and c["status"] in OPEN_CASE_STATES:
+            changed += 1 if dry_run else await _activate_awaiting_hold(order_id, h)    # P03E-R06: cash is now in
+            continue
+        if h.get("awaiting_cash") and ((c is not None and c["status"] in OPEN_CASE_STATES) or (c is None and (h.get("at") or "") >= cutoff)):
+            continue                                       # still waiting for the cash: reserves nothing, nothing to sync
+        # (an awaiting hold whose case closed, or was never created, is released below like any other - 03-F audit #7)
+        if h.get("activated_at") and c is not None and c["status"] in OPEN_CASE_STATES and \
+                (await db.refund_cases.find_one({"source_key": h["key"], "awaiting_cash": True}, {"_id": 1})):
+            # P03E-R06 crash repair: the hold was activated but the case was not yet lowered / un-flagged
+            if dry_run:
+                changed += 1
+                continue
+            r = await db.refund_cases.update_one({"source_key": h["key"], "awaiting_cash": True, "status": {"$in": OPEN_CASE_STATES},
+                                                  "amount_paise": c["amount_paise"]},          # pinned to what was read (03-F audit #5)
+                                                 {"$set": {"amount_paise": min(int(c["amount_paise"]), int(h["amount_paise"])), "updated_at": now_iso()},
+                                                  "$unset": {"awaiting_cash": ""}})
+            changed += r.modified_count
+            continue
         if c is None and (h.get("at") or "") >= cutoff:
             continue                                       # its opener may still be creating the case
         if dry_run:                                        # count only: would this hold be released / shrunk?
@@ -175,7 +279,7 @@ async def sync_refund_holds(order_id: str, dry_run: bool = False) -> int:
 
 
 async def open_refund_case(order: dict, kind: str, amount_paise: int, reason: str, source_key: str, *, return_case_id: str = None,
-                           vendor_id: str = None):
+                           vendor_id: str = None, extra: dict = None):
     """Open (once per source_key) a refund case in `awaiting_review`. Returns (case, created); (None, False) when nothing is left
     to promise (Programme 03-E: the amount is first reserved on the order - see `reserve_refund_hold`)."""
     from money_guard import ensure as _money_guard          # Programme 01 (B-004): fail closed without the unique indexes
@@ -184,7 +288,13 @@ async def open_refund_case(order: dict, kind: str, amount_paise: int, reason: st
     if existing:
         return existing, False
     await sync_refund_holds(order["id"])
+    requested = int(amount_paise)
     amount_paise = await reserve_refund_hold(order["id"], source_key, amount_paise, kind)
+    hold = next((h for h in (await db.orders.find_one({"id": order["id"]}, {"_id": 0, "refund_holds": 1}) or {}).get("refund_holds") or []
+                 if h.get("key") == source_key), None)
+    awaiting = bool(hold and hold.get("awaiting_cash"))
+    if awaiting:
+        amount_paise = int(hold.get("requested_paise") or requested)     # P03E-R06: tracked at the request, ₹0 reserved
     if amount_paise <= 0:
         return None, False
     _fault("open_case_after_hold", order_id=order["id"], key=source_key)
@@ -193,11 +303,23 @@ async def open_refund_case(order: dict, kind: str, amount_paise: int, reason: st
             "order_number": order.get("order_number"), "user_id": order["user_id"], "kind": kind, "amount_paise": amount_paise,
             "currency": "INR", "status": "awaiting_review", "reason": reason, "return_case_id": return_case_id, "vendor_id": vendor_id,
             "method": "", "reference": "", "events": [{"status": "awaiting_review", "at": now, "by": "system", "note": reason}],
-            "created_at": now, "updated_at": now}
+            "created_at": now, "updated_at": now, **(extra or {})}
+    if awaiting:
+        case["awaiting_cash"] = True                       # P03E-R06: nothing reserved until the cash is recorded
     try:
         await db.refund_cases.insert_one(dict(case))
     except DuplicateKeyError:
         return await db.refund_cases.find_one({"source_key": source_key}, {"_id": 0}), False
+    if not awaiting:
+        # Programme 03-F (P03E-R07): an opener that stalled after reserving may have had its hold dropped as orphaned before the
+        # case existed. Re-check now that the case exists (idempotent per key); if less could be re-reserved, lower the case.
+        held = await reserve_refund_hold(order["id"], source_key, amount_paise, kind)
+        if held < amount_paise:
+            await db.refund_cases.update_one({"id": case["id"], "amount_paise": amount_paise, "status": "awaiting_review"},
+                                             {"$set": {"amount_paise": held, "updated_at": now_iso()},
+                                              "$push": {"events": {"status": "awaiting_review", "at": now_iso(), "by": "system",
+                                                                   "note": f"Reservation re-checked: {held} paise available"}}})
+            case["amount_paise"] = held
     await _notify_admins("Refund to review", f"Order {order.get('order_number')}: refund case {case['number']} ({kind}) is waiting for review.",
                          meta={"refund_case": case["id"], "order_id": order["id"]})
     return case, True
@@ -207,12 +329,18 @@ async def initiate_case_as(case: dict, admin: dict, amount_paise: int, note: str
     """Move an `awaiting_review` case to `initiated` on behalf of `admin` (the maker). A different finance admin confirms it.
     Used by the admin "Refund" action (Batch 12, audit C-4) so that action follows the same two-person rule."""
     now = now_iso()
+    stored = await db.refund_cases.find_one({"id": case["id"]}, {"_id": 0, "amount_paise": 1, "original_amount_paise": 1}) or {}
+    was = int(stored.get("amount_paise") or amount_paise)
+    lower = {"original_amount_paise": stored.get("original_amount_paise") or was} if amount_paise < was else {}
+    push = {"events": {"status": "initiated", "at": now, "by": admin["id"], "note": note or proposed_reference}}
+    if lower:       # P0-02: a reduction is kept and shown (see refund_case_action)
+        push["amount_changes"] = {"from": was, "to": amount_paise, "by": admin["id"], "at": now, "note": note}
     res = await db.refund_cases.update_one(
-        {"id": case["id"], "status": "awaiting_review"},
+        {"id": case["id"], "status": "awaiting_review", "amount_paise": was},
         {"$set": {"status": "initiated", "amount_paise": amount_paise, "method": "manual", "initiated_by": admin["id"],
-                  "proposed_reference": proposed_reference, "updated_at": now},
+                  "proposed_reference": proposed_reference, "updated_at": now, **lower},
          "$addToSet": {"initiators": admin["id"]},
-         "$push": {"events": {"status": "initiated", "at": now, "by": admin["id"], "note": note or proposed_reference}}})
+         "$push": push})
     if res.modified_count != 1:
         fresh = await db.refund_cases.find_one({"id": case["id"]}, {"_id": 0})
         if not fresh or fresh.get("status") != "initiated":
@@ -234,6 +362,28 @@ async def _open_case_total(order_id: str) -> int:
     """Refund already promised by cases that are still open (not yet paid out or closed)."""
     return sum(c["amount_paise"] for c in await db.refund_cases.find({"order_id": order_id, "status": {"$in": OPEN_CASE_STATES}},
                                                                     {"_id": 0, "amount_paise": 1}).to_list(100))
+
+
+async def _uncovered_amount(o: dict, key: str, kind: str, intended: Optional[int], reason: str, vendor_id: str = None) -> int:
+    """The G1 / P03B-R03 / G2 rule (unchanged): an obligation opens only for what other OPEN cases do not already promise.
+    OWNER-APPROVED P03B-OD-02: the part those cases cover is now RECORDED on the order (`refund_coverage`, once per obligation
+    key, before the obligation's own case is opened or its marker cleared), naming the covering cases. If one of them is later
+    closed without a refund, `reopen_covered_obligations` re-opens that part. `intended` None = everything still refundable."""
+    refundable = await refundable_paise(o)
+    covering = await db.refund_cases.find({"order_id": o["id"], "status": {"$in": OPEN_CASE_STATES}},
+                                          {"_id": 0, "id": 1, "amount_paise": 1}).to_list(100)
+    want = refundable if intended is None else int(intended)
+    amount = min(want, refundable - sum(c["amount_paise"] for c in covering))
+    covered = min(want, refundable) - max(0, amount)
+    if covered > 0 and covering:
+        await db.orders.update_one(
+            {"id": o["id"], "refund_coverage.key": {"$ne": key}},
+            {"$push": {"refund_coverage": {"key": key, "kind": kind, "reason": reason, "vendor_id": vendor_id, "covered_paise": covered,
+                                           "covering": [c["id"] for c in covering],
+                                           # what each case promised WHEN it covered this (a later lowering cannot shrink a re-open)
+                                           "covering_amounts": {c["id"]: int(c["amount_paise"]) for c in covering},
+                                           "claims": [], "processed": [], "done": False, "at": now_iso()}}})
+    return amount
 
 
 def _value_with_tax(order: dict, value: int) -> int:
@@ -275,7 +425,7 @@ async def settle_paid_cancellation(order_id: str, reason: str = "A paid order wa
     existing = await db.refund_cases.find_one({"source_key": f"cancel:{order_id}"}, {"_id": 0})
     case = existing
     if not existing:
-        amount = await refundable_paise(o) - await _open_case_total(order_id)
+        amount = await _uncovered_amount(o, f"cancel:{order_id}", "cancellation", None, reason)
         if amount > 0:
             case, _ = await open_refund_case(o, "cancellation", amount, reason, f"cancel:{order_id}")
     _fault("settle_cancel_before_marker_clear", order_id=order_id)
@@ -319,7 +469,9 @@ async def settle_vendor_rejection(order_id: str, vendor_id: str):
     if already:
         case = already
     else:
-        amount = min(_lines_refund_paise(o, vendor_id), await refundable_paise(o) - await _open_case_total(order_id))
+        why = "The goods were returned to the seller undelivered" if rto else "The vendor could not fulfil a paid order"
+        amount = await _uncovered_amount(o, key, "returned_to_origin" if rto else "vendor_rejection", _lines_refund_paise(o, vendor_id),
+                                         why, vendor_id=vendor_id)
         if amount > 0:
             if rto:
                 case, _ = await open_refund_case(o, "returned_to_origin", amount, "The goods were returned to the seller undelivered",
@@ -349,13 +501,18 @@ async def ensure_cases_for_flagged_orders(limit: int = 200, dry_run: bool = Fals
     async def late(o, dry):
         if await db.refund_cases.find_one({"source_key": f"late:{o['id']}"}, {"_id": 1}):
             return "skipped"
+        if await db.refund_cases.find_one({"order_id": o["id"], "reopen.obligation_key": f"late:{o['id']}"}, {"_id": 1}):
+            # P03B-OD-02: the late obligation was re-opened as its own case; writing THAT off (two people) is final (review #3)
+            return "skipped"
         # Programme 03-B (review P03B-R03): what another open case already promises is not promised twice (same rule as the
         # cancellation case); if that case is later closed without paying, the next run opens the remainder.
-        amount = await refundable_paise(o) - await _open_case_total(o["id"])
+        if dry:
+            # (a dry run writes nothing - not even the coverage record)
+            return "eligible" if await refundable_paise(o) - await _open_case_total(o["id"]) > 0 else "skipped"
+        why = o.get("needs_refund_reason") or "paid_after_cancellation"
+        amount = await _uncovered_amount(o, f"late:{o['id']}", "late_payment", None, why)
         if amount <= 0:
             return "skipped"
-        if dry:
-            return "eligible"
         await open_refund_case(o, "late_payment", amount, o.get("needs_refund_reason") or "paid_after_cancellation", f"late:{o['id']}")
         return "updated"
     out["late_payment"] = await run_sweep("refund_obligations_late", "orders",
@@ -392,6 +549,13 @@ async def ensure_cases_for_flagged_orders(limit: int = 200, dry_run: bool = Fals
     out["cod_excess"] = await run_sweep("refund_obligations_cod_excess", "orders", {"cod_excess_due": True}, cod_excess,
                                         batch=limit, dry_run=dry_run, max_seconds=max_seconds, projection={"_id": 0, "id": 1})
 
+    async def reopen(o, dry):
+        # OWNER-APPROVED P03B-OD-02: an obligation another case covered is re-opened once that case is closed without a refund
+        # (the write-off approval does it at once; this repairs an interrupted one and any race with the coverage record)
+        return ("eligible" if dry else "updated") if await reopen_covered_obligations(o["id"], dry_run=dry) else "skipped"
+    out["reopen_covered"] = await run_sweep("refund_obligations_reopen", "orders", {"refund_coverage.done": False},
+                                            reopen, batch=limit, dry_run=dry_run, max_seconds=max_seconds, projection={"_id": 0, "id": 1})
+
     async def holds(o, dry):
         # Programme 03-E (E1): reservations left too large by an interrupted case change are released / shrunk (never grown)
         if dry:
@@ -419,6 +583,194 @@ async def _return_refunded(return_case_id: str):
     await db.return_cases.update_one({"id": return_case_id, "status": {"$in": ["inspected", "refund_pending"]}},
                                      {"$set": {"status": "refunded", "updated_at": now_iso()},
                                       "$push": {"events": {"status": "refunded", "at": now_iso(), "by": "system", "note": "Refund confirmed"}}})
+
+
+# ---------------------------------------------------------------- OWNER-APPROVED P03B-OD-02: re-opening a covered obligation
+# When a case that covered (part of) another obligation is closed WITHOUT a refund, that part is owed again: ONE new case per
+# (obligation, closed case) - source key `reopen:<obligation key>:<closed case id>` (unique), of the obligation's own kind - for
+#     min(coverage not yet re-opened, the closed case's amount not yet re-opened elsewhere, refundable - open cases).
+# Duplicates are impossible three ways: the unique key; the amount cap above; and the order's reservation invariant
+# (refunded + reservations <= refundable, enforced by compare-and-set in `reserve_refund_hold`), which every case passes.
+# A case that is the obligation's OWN case being written off (two-person, P0-02) is a deliberate decision and re-opens nothing.
+REOPEN_PREFIX = "reopen:"
+
+
+async def _reopen_one(order_id: str, entry_key: str, closed: dict) -> int:
+    """Open the re-opened case for one (obligation, closed case). Returns 1 when one was created. Idempotent and concurrency-safe:
+    the amount is first CLAIMED on the order's coverage record (compare-and-set on `refund_coverage_version`, so two re-opens of
+    the same obligation - e.g. two covering cases written off at once - can never both take the same covered amount), then the
+    case is opened for exactly the claim; a crash in between is finished from the claim by the next run."""
+    key = f"{REOPEN_PREFIX}{entry_key}:{closed['id']}"
+    if await db.refund_cases.find_one({"source_key": key}, {"_id": 1}):
+        return 0
+    for _ in range(8):
+        o = await db.orders.find_one({"id": order_id}, {"_id": 0})
+        entry = next((e for e in (o or {}).get("refund_coverage") or [] if e.get("key") == entry_key), None)
+        if not o or entry is None:
+            return 0
+        claim = next((c for c in entry.get("claims") or [] if c.get("key") == key), None)
+        if claim:
+            break
+        if o.get("payment_status") not in PAID_STATES:
+            return 0
+        await sync_refund_holds(order_id)            # the closed case's reservation is released first (idempotent)
+        by_entry = sum(int(c["amount_paise"]) for c in entry.get("claims") or [])
+        by_case = sum(int(c["amount_paise"]) for e in o.get("refund_coverage") or [] for c in e.get("claims") or []
+                      if c.get("closed_case_id") == closed["id"])
+        covered_by_it = int((entry.get("covering_amounts") or {}).get(closed["id"], closed.get("original_amount_paise")
+                                                                       or closed.get("amount_paise") or 0))
+        amount = min(int(entry["covered_paise"]) - by_entry, covered_by_it - by_case,
+                     await refundable_paise(o) - await _open_case_total(order_id))
+        if amount <= 0:
+            return 0
+        ver = o.get("refund_coverage_version")
+        r = await db.orders.update_one(
+            {"id": order_id, "refund_coverage.key": entry_key,
+             "refund_coverage_version": ver if ver is not None else {"$exists": False}},
+            {"$push": {"refund_coverage.$.claims": {"key": key, "closed_case_id": closed["id"], "amount_paise": amount, "at": now_iso()}},
+             "$inc": {"refund_coverage_version": 1}})
+        if r.modified_count == 1:
+            claim = {"key": key, "amount_paise": amount}
+            break
+    else:
+        raise RuntimeError(f"re-open claim for {key} kept conflicting; retried by the sweep")
+    o = await db.orders.find_one({"id": order_id}, {"_id": 0})
+    reason = (f"Re-opened: refund case {closed.get('number')} that covered this {entry['kind'].replace('_', ' ')} refund "
+              f"was closed without a refund")
+    info = {"obligation_key": entry_key, "closed_case_id": closed["id"], "closed_case_number": closed.get("number"),
+            "covered_paise": int(entry["covered_paise"]), "at": now_iso()}
+    _fault("reopen_before_case", order_id=order_id, key=key)
+    case, created = await open_refund_case(o, entry["kind"], int(claim["amount_paise"]), reason, key, vendor_id=entry.get("vendor_id"),
+                                           extra={"reopen": info})
+    if case is None:
+        # money that is owed again but could not be reserved now: left unprocessed, retried by the sweep and reported
+        raise RuntimeError(f"re-opened refund for {entry_key} could not be reserved yet")
+    if created:
+        await log_audit(None, "refund_obligation_reopened", "refund_case", case["id"],
+                        new_value={"order_id": order_id, "amount_paise": case["amount_paise"], **info})
+        await _notify_admins("Refund owed again",
+                             f"Order {o.get('order_number')}: refund case {closed.get('number')} was closed without a refund, so the "
+                             f"{entry['kind'].replace('_', ' ')} refund it covered is owed again - new case {case['number']}.",
+                             meta={"refund_case": case["id"], "order_id": order_id})
+    return 1 if created else 0
+
+
+async def reopen_covered_obligations(order_id: str, dry_run: bool = False) -> int:
+    """For each recorded coverage on the order: every covering case that is now closed is processed once - closed WITHOUT a
+    refund re-opens its part (`_reopen_one`); paid (confirmed / closed as refunded) covered it for real. An entry is done when
+    all its covering cases are processed. Returns how many re-opened cases were created (dry run: how many are due).
+    Safe to run any number of times, concurrently, and after a crash at any point."""
+    o = await db.orders.find_one({"id": order_id}, {"_id": 0, "refund_coverage": 1})
+    n = 0
+    for entry in (o or {}).get("refund_coverage") or []:
+        if entry.get("done"):
+            continue
+        waiting = False
+        for cid in entry.get("covering") or []:
+            if cid in (entry.get("processed") or []):
+                continue
+            c = await db.refund_cases.find_one({"id": cid}, {"_id": 0})
+            if c is not None and c["status"] in OPEN_CASE_STATES:
+                waiting = True
+                continue
+            if c is not None and c["status"] == "resolved" and c.get("outcome") == "no_refund":
+                if dry_run:
+                    if not await db.refund_cases.find_one({"source_key": f"{REOPEN_PREFIX}{entry['key']}:{cid}"}, {"_id": 1}):
+                        n += 1
+                    continue
+                n += await _reopen_one(order_id, entry["key"], c)
+            if not dry_run:
+                await db.orders.update_one({"id": order_id, "refund_coverage.key": entry["key"]},
+                                           {"$addToSet": {"refund_coverage.$.processed": cid}})
+        if not waiting and not dry_run:
+            await db.orders.update_one({"id": order_id, "refund_coverage.key": entry["key"]}, {"$set": {"refund_coverage.$.done": True}})
+    return n
+
+
+# ---------------------------------------------------------------- OWNER-APPROVED P0-02: a write-off needs two people
+async def _refuse_if_booked(case: dict):
+    """A confirmation was started; if its refund was recorded it must be finished, not abandoned."""
+    if case["status"] == "initiated" and case.get("confirming_reference"):
+        if await db.order_refunds.find_one({"id": f"{case['order_id']}:refund:{case['confirming_reference']}",
+                                            "status": {"$ne": "rejected"}}, {"_id": 1}):     # a rejected booking booked nothing
+            raise HTTPException(status_code=409, detail=f"A refund was already recorded with reference {case['confirming_reference']}. "
+                                                        "Finish the confirmation with that reference.")
+
+
+async def request_writeoff(case: dict, admin: dict, note: str, request: Request) -> dict:
+    """Closing a refund case WITHOUT a refund removes what the customer is owed, so it is only REQUESTED here (the maker). A
+    different finance administrator approves it in Operations, Approvals; only then is the case closed (`execute_writeoff`)."""
+    from financial_approvals import submit_for_target
+    await _refuse_if_booked(case)
+    summary = {"case": case.get("number"), "order": case.get("order_number") or case["order_id"], "kind": case.get("kind"),
+               "amount": paise_to_float(case["amount_paise"]), "case_status": case["status"]}
+    if case.get("original_amount_paise") and int(case["original_amount_paise"]) > int(case["amount_paise"]):
+        summary["original_amount"] = paise_to_float(case["original_amount_paise"])         # lowered earlier: shown to the approver
+    payload = {"case_id": case["id"], "note": note, "status": case["status"], "amount_paise": case["amount_paise"],
+               "confirming_reference": case.get("confirming_reference")}
+    out = await submit_for_target("refund_writeoff", case["id"], payload, admin, note, request, summary)
+    if not out.get("already"):
+        await log_audit(admin, "refund_case_writeoff_requested", "refund_case", case["id"],
+                        old_value={"status": case["status"]}, new_value={"approval_id": out["approval"]["id"], "note": note,
+                                                                         "amount_paise": case["amount_paise"]}, request=request)
+    return {**out, "case_id": case["id"]}
+
+
+async def execute_writeoff(a: dict, checker: dict, request: Optional[Request]) -> dict:
+    """The approved write-off (the approval framework has already refused the maker as checker). Compare-and-set on the case's
+    state and amount; idempotent (an interrupted approval that is finished again applies once). Then the reservation is released
+    and any obligation this case covered is re-opened (P03B-OD-02; the sweep repeats both after a crash)."""
+    cid = a["payload"]["case_id"]
+    applied = False
+    for _ in range(4):
+        case = await db.refund_cases.find_one({"id": cid}, {"_id": 0})
+        if not case:
+            raise HTTPException(status_code=404, detail="Refund case not found.")
+        if (case.get("writeoff") or {}).get("approval_id") == a["id"]:
+            break                                          # already applied by this approval (finishing an interrupted one)
+        p = a["payload"]
+        if case["status"] not in OPEN_CASE_STATES or ("status" in p and (case["status"] != p["status"]
+                                                                          or case["amount_paise"] != p["amount_paise"]
+                                                                          or case.get("confirming_reference") != p.get("confirming_reference"))):
+            # review #2: the approver approved the case as the maker saw it; a case that moved on (started, paid, lowered,
+            # confirmed) is never written off on that approval - request it again if still right
+            raise HTTPException(status_code=409, detail=f"Refund case {case.get('number')} changed after the write-off was requested "
+                                                        f"(now '{case['status']}'), so it is not written off. Nothing was changed.")
+        await _refuse_if_booked(case)
+        now = now_iso()
+        wo = {"approval_id": a["id"], "requested_by": a["maker_id"], "approved_by": checker["id"], "reason": a.get("reason"),
+              "requested_at": a.get("created_at"), "approved_at": now, "amount_paise": case["amount_paise"], "from_status": case["status"],
+              **({"original_amount_paise": case["original_amount_paise"]} if case.get("original_amount_paise") else {})}
+        update = {"$set": {"status": "resolved", "outcome": "no_refund", "resolved_by": checker["id"], "writeoff": wo, "updated_at": now},
+                  "$push": {"events": {"status": "resolved", "at": now, "by": checker["id"],
+                                       "note": f"Closed without refund (requested by {a['maker_id']}, approved by {checker['id']}): "
+                                               f"{a.get('reason')}"}}}
+        if case.get("confirming_reference"):
+            update["$unset"] = {"confirming_reference": "", "confirming_by": "", "confirming_at": ""}
+        cref = case.get("confirming_reference")
+        r = await db.refund_cases.update_one({"id": cid, "status": case["status"], "amount_paise": case["amount_paise"],
+                                              "confirming_reference": cref if cref else {"$exists": False},
+                                              "writeoff": {"$exists": False}}, update)
+        if r.modified_count == 1:
+            applied = True
+            break
+    else:
+        raise HTTPException(status_code=503, detail="The refund case kept changing while it was being closed.")
+    _fault("writeoff_after_resolve", case_id=cid)
+    await sync_refund_holds(case["order_id"])
+    if applied or not await db.audit_logs.find_one({"entity_id": cid, "action": "refund_case_resolve"}, {"_id": 1}):
+        await log_audit(checker, "refund_case_resolve", "refund_case", cid,
+                        old_value={"status": case["status"] if applied else (case.get("writeoff") or {}).get("from_status")},
+                        new_value={"status": "resolved", "outcome": "no_refund", "approval_id": a["id"], "requested_by": a["maker_id"],
+                                   "amount_paise": case["amount_paise"], **({} if applied else {"recovered": True})}, request=request)
+    reopened = 0
+    try:
+        reopened = await reopen_covered_obligations(case["order_id"])
+    except Exception:                                      # the write-off stands; the obligation sweep finishes the re-opening
+        import logging
+        logging.getLogger("homegenies").exception("re-opening obligations after write-off of case %s deferred to the sweep", cid)
+    return {"case_id": cid, "outcome": "no_refund", "reopened": reopened,
+            "message": "Case closed without refund." + (" A refund it covered is owed again (new case opened)." if reopened else "")}
 
 
 @router.get("/admin/refund-cases")
@@ -494,6 +846,7 @@ async def refund_case_action(case_id: str, body: RefundAction, request: Request,
     note = body.note.strip()
     now = now_iso()
     sets = {"status": target, "updated_at": now}
+    lowered = None
     if target == "initiated":
         order = await db.orders.find_one({"id": case["order_id"]}, {"_id": 0})
         if (order or {}).get("payment_status") not in PAID_STATES:
@@ -510,6 +863,12 @@ async def refund_case_action(case_id: str, body: RefundAction, request: Request,
         # Batch 12 (audit L1): the FIRST initiator stays the initiator through fail -> retry, and everyone who initiated is
         # recorded, so a retry by a colleague cannot launder the maker-checker rule.
         sets.update({"amount_paise": amt, "method": (body.method or "manual").strip(), "initiated_by": case.get("initiated_by") or admin["id"]})
+        if amt < case["amount_paise"]:
+            # P0-02 (03 decision close-out review): lowering a case reduces what the customer is owed. The reduction is kept on the
+            # case (the first amount is never overwritten), audited with both amounts, and shown to the finance admin who confirms
+            # it (never the initiator) and to the approver of any later write-off, which covers the ORIGINAL amount.
+            sets["original_amount_paise"] = case.get("original_amount_paise") or case["amount_paise"]
+            lowered = {"from": case["amount_paise"], "to": amt, "by": admin["id"], "at": now, "note": note}
     elif target == "failed":
         if len(note) < 5:
             raise HTTPException(status_code=400, detail="A reason is required.")
@@ -518,7 +877,11 @@ async def refund_case_action(case_id: str, body: RefundAction, request: Request,
             raise HTTPException(status_code=403, detail="Finance access required to close a refund case.")
         if len(note) < 5:
             raise HTTPException(status_code=400, detail="A closing note is required.")
-        sets.update({"resolved_by": admin["id"], "outcome": "refunded" if case["status"] == "confirmed" else "no_refund"})
+        if case["status"] != "confirmed":
+            # OWNER-APPROVED P0-02: closing WITHOUT a refund (a write-off) is requested here and applied only after a
+            # different finance administrator approves it. Closing a confirmed (paid) case stays a single step.
+            return await request_writeoff(case, admin, note, request)
+        sets.update({"resolved_by": admin["id"], "outcome": "refunded"})
     elif target == "confirmed":
         if admin["id"] in ({case.get("initiated_by")} | set(case.get("initiators") or [])):
             # Decision 4 (maker-checker): the admin who initiated the refund cannot also confirm that the money went out.
@@ -588,6 +951,8 @@ async def refund_case_action(case_id: str, body: RefundAction, request: Request,
     update = {"$set": sets, "$push": {"events": {"status": target, "at": now, "by": admin["id"], "note": note or body.reference}}}
     if target == "initiated":
         update["$addToSet"] = {"initiators": admin["id"]}
+        if lowered:
+            update["$push"]["amount_changes"] = lowered
     if unset_claim:
         update["$unset"] = {"confirming_reference": "", "confirming_by": "", "confirming_at": ""}
     claim = await db.refund_cases.update_one({"id": case_id, "status": case["status"]}, update)
@@ -602,7 +967,9 @@ async def refund_case_action(case_id: str, body: RefundAction, request: Request,
                                   f"Your refund for order {case['order_number']} was confirmed (ref {body.reference.strip()}).", meta={"order_id": case["order_id"]})
     elif target == "failed":
         await create_notification(case["user_id"], "order", "Refund delayed", f"We could not complete the refund for order {case['order_number']} yet. We will retry.")
-    await log_audit(admin, f"refund_case_{body.action}", "refund_case", case_id, old_value={"status": case["status"]}, new_value={"status": target}, request=request)
+    await log_audit(admin, f"refund_case_{body.action}", "refund_case", case_id,
+                    old_value={"status": case["status"], **({"amount_paise": lowered["from"]} if lowered else {})},
+                    new_value={"status": target, **({"amount_paise": lowered["to"], "lowered": True} if lowered else {})}, request=request)
     return _view(await db.refund_cases.find_one({"id": case_id}, {"_id": 0}))
 
 

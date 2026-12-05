@@ -231,15 +231,33 @@ def test_short_second_line_rolls_back_the_first_atomically(c):
 
 
 def test_concurrent_checkouts_never_oversell_or_go_negative(c):
+    # P03C-FLAKY-01 (root cause): 14 IDENTICAL carts share one duplicate-submission fingerprint, so the dedupe guard - not stock -
+    # could answer some of them 409 while stock remained (4 orders instead of 5, timing-dependent). Each cart now differs (its
+    # address), so this test measures the stock race alone and its exact expectation holds deterministically.
     p = _product(c, "CC-1", 5)
-    def buy(_):
-        return c.post("/api/orders", json={"items": [{"product_id": p["id"], "quantity": 1}], "address": ADDR, "payment_method": "cod"},
-                      headers=_hdr(S["cust"]["id"])).status_code
+    def buy(i):
+        return c.post("/api/orders", json={"items": [{"product_id": p["id"], "quantity": 1}], "address": {**ADDR, "line1": f"{i} Stock Road"},
+                                           "payment_method": "cod"}, headers=_hdr(S["cust"]["id"])).status_code
     with ThreadPoolExecutor(max_workers=8) as ex:
         codes = sorted(ex.map(buy, range(14)))
     assert codes.count(200) == 5 and codes.count(409) == 9
     assert _stock(c, p["id"]) == 0
     assert c.portal.call(lambda: db.orders.count_documents({"items.product_id": p["id"]})) == 5
+
+
+def test_concurrent_identical_carts_never_oversell_or_go_negative(c):
+    """The identical-cart case kept on its own: the duplicate-submission guard may refuse some (409) or answer with the order it
+    already placed (200), so 200s and stored orders need not match one to one - but stock is never oversold or negative and
+    stock reserved equals the orders actually stored."""
+    p = _product(c, "CC-2", 5)
+    def buy(_):
+        return c.post("/api/orders", json={"items": [{"product_id": p["id"], "quantity": 1}], "address": ADDR, "payment_method": "cod"},
+                      headers=_hdr(S["cust"]["id"])).status_code
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        codes = sorted(ex.map(buy, range(14)))
+    made = c.portal.call(lambda: db.orders.count_documents({"items.product_id": p["id"]}))
+    assert set(codes) <= {200, 409} and codes.count(200) >= 1
+    assert 1 <= made <= 5 and _stock(c, p["id"]) == 5 - made
 
 
 # ====================================================================== durable restock intents

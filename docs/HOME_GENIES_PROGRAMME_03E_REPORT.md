@@ -1,6 +1,8 @@
 # HOME GENIES — Programme 03-E: refund liability reservations, approved COD policies, reconciliation UI, Programme 03 audit, V6 corrections
 
-**Status (2026-11-30, pre-P03-F consolidation audit):** committed in `a3c6ded` and pushed to `main` on 2026-11-28 19:41 (owner instruction "commit and push into main"); statements below that say "uncommitted" describe the state when this report was written. Follow-up fixes from the consolidation audit are uncommitted pending owner approval (see `HOME_GENIES_PROGRAMME_03E_REPORT.md` §9).
+**Status (2026-11-30, pre-P03-F consolidation audit):** committed in `a3c6ded` and pushed to `main` on 2026-11-28 19:41 (owner instruction "commit and push into main"); statements below that say "uncommitted" describe the state when this report was written. Follow-up fixes from the consolidation audit were committed in `e105623` (§9).
+
+**Programme 03-F note (2026-12-04, uncommitted):** the items this report left open are dispositioned in `HOME_GENIES_PROGRAMME_03F_REPORT.md` — P03E-R06 owner-approved and implemented, P03E-R07 / R09 fixed, P03E-FLAKY-02 root-caused (MongoDB's TTL monitor deleting already-expired test submission claims inside the read-only comparison window; the failure was in the test's fingerprint, not in reconciliation) and fixed, P03E-R08 still waits for P0-02.
 
 Date: 2026-11-28 · Repository `/home/guru/Desktop/home-genie` · Branch **`programme-03-payments-finance`** @ `0d77886`
 (= `main` = both `origin` refs; no branch moved) · Working tree **uncommitted** (03-C and 03-D preserved, 03-E and V6 added).

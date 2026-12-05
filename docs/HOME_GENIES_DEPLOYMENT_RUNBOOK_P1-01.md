@@ -70,6 +70,15 @@ GitHub → Actions → "Deploy frontend to Vercel" → Run workflow (or `vercel 
 - Programmes 03-C / 03-D / 03-E add no index and no migration; their reconciliation checks run on the existing endpoint, the script and
   the new Finance → Reconciliation screen. 03-E adds order fields (`refund_holds`, `cod_excess_paise`) written by the app; older cases
   without reservations still count. Run the reconciliation report on a production snapshot before go-live.
+- **Programme 03-F (uncommitted at the time of writing; applies once released):** no index and no migration. New order / case
+  fields written by the app: `refund_holds[].awaiting_cash` / `requested_paise` / `activated_at`, `refund_cases.awaiting_cash`; new
+  settlement field `paying` (a 120 s payment lease). Operator notes: (1) a COD refund case opened before the cash is recorded shows
+  "waiting for cash" and reserves ₹0 — reconciliation counts these as `liabilities_awaiting_cash` (informational, not a problem);
+  (2) if marking a settlement paid fails with a server error, wait 2 minutes before retrying (the lease must expire; reject / pay are
+  refused meanwhile with "just updated"); (3) new reconciliation checks to review daily: `ledger_payment_without_paid_settlement`
+  (settlements) and `cancelled_order_with_captured_money_and_no_obligation` now also fires when the only covering case was closed
+  without a refund (P03F-R05). The 03-F reconciliation dry run was proven on synthetic data only; run it on a production snapshot
+  before go-live as above.
 - **Image uploads (V6-01):** configure an image store on the API before go-live — the Cloudinary trio (`CLOUDINARY_CLOUD_NAME`,
   `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`; recommended) or `EMERGENT_LLM_KEY`; otherwise uploads answer "Image storage is not
   configured" (see `deploy/ENVIRONMENT.md`, `IMAGE_STORAGE_PROVIDER`).

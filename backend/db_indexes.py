@@ -174,6 +174,9 @@ SPECS = [
     {"coll": "orders", "keys": [("fulfilments.refund_due", 1)], "name": "orders_fulfilment_refund_due",
      "partialFilterExpression": {"fulfilments.refund_due": True}},
     {"coll": "orders", "keys": [("refund_due_cancel", 1)], "name": "orders_refund_due_cancel", "partialFilterExpression": {"refund_due_cancel": True}},
+    # OWNER-APPROVED P03B-OD-02: the re-open sweep (also run inside the returns page) selects orders with an unsettled coverage record
+    {"coll": "orders", "keys": [("refund_coverage.done", 1)], "name": "orders_refund_coverage_open",
+     "partialFilterExpression": {"refund_coverage.done": False}},
     {"coll": "commissions", "keys": [("release.applied", 1)], "name": "commissions_release_unapplied",
      "partialFilterExpression": {"release.applied": False}},
     # integrity: one counter per sequence (two first-time upserts issued the same invoice / refund / settlement number), one cron run

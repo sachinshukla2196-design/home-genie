@@ -1077,10 +1077,13 @@ async def manual_payment_by_distributor(body: ManualPayBody, request: Request, a
     user = await db.users.find_one({"distributor_id": did})
     if not user:
         raise HTTPException(status_code=404, detail=f"No HomeGenie found with ID {did}.")
+    # Programme 03-F (P03-A09): never a cancelled (e.g. expired) order - a payment recorded there would be money on an order that
+    # cannot be fulfilled. The newest still-open order awaiting payment is the target, as before.
     order = await db.orders.find_one({"user_id": user["id"], "payment_status": {"$in": list(PAYABLE_PAYMENT_STATES)},
-                                      "payment_method": {"$ne": "cod"}}, sort=[("created_at", -1)])
+                                      "payment_method": {"$ne": "cod"}, "status": {"$nin": ["cancelled", "refunded"]}},
+                                     sort=[("created_at", -1)])
     if not order:
-        raise HTTPException(status_code=404, detail="This member has no pending order to mark as paid.")
+        raise HTTPException(status_code=404, detail="This member has no open order awaiting payment to mark as paid.")
     if order.get("payment_status") == "paid":
         return {"message": "This member's latest order is already paid.", "order_id": order["id"]}
     _check_amount(order, body.amount)
@@ -1094,13 +1097,24 @@ async def manual_payment_by_distributor(body: ManualPayBody, request: Request, a
             "provider": "admin_manual", "reference": ref, "note": (body.note or "").strip(),
             "recorded_by": admin["id"], "status": "manual", "payment_status": "paid",
             "created_at": now_iso(), "updated_at": now_iso()})
-    await db.orders.update_one({"id": order["id"]},
+    await db.orders.update_one({"id": order["id"], "payment_status": prev, "status": {"$nin": ["cancelled", "refunded"]}},
         {"$set": {"payment_reference": ref, "payment_method": "admin_manual", "updated_at": now_iso()}})
     await _process_paid_order(sid, request)
+    o = await db.orders.find_one({"id": order["id"]}, {"_id": 0})
+    # (03-F audit #6) a payment that landed as a LATE payment on an order cancelled meanwhile is not "applied": it is owed back
+    applied = o.get("paid_session_id") == sid and o.get("payment_status") in ("paid", "partially_refunded") \
+        and o.get("status") != "cancelled" and not o.get("needs_refund")
+    # P03-A09 post-check: the order must actually be paid by THIS payment (like the UPI confirmation); otherwise say so
     await log_audit(admin, "admin_manual_payment", "order", order["id"],
                     old_value={"payment_status": prev},
-                    new_value={"payment_status": "paid", "reference": ref, "distributor_id": did}, request=request)
-    o = await db.orders.find_one({"id": order["id"]}, {"_id": 0})
+                    new_value={"payment_status": o.get("payment_status"), "applied": applied, "reference": ref, "distributor_id": did,
+                               **({} if applied else {"order_status": o.get("status"), "paid_by_session": o.get("paid_session_id"),
+                                                       "refund_owed": bool(o.get("needs_refund"))})},
+                    request=request)
+    if not applied:
+        raise HTTPException(status_code=409, detail="The payment was recorded but did not complete this order (it changed meanwhile; "
+                                                    "if it was cancelled, the payment is now owed back). Finance must review it; it is "
+                                                    "listed in the reconciliation.")
     return {"message": f"Manual payment recorded for {did}.", "order": o,
             "distributor_id": did, "full_name": user.get("full_name")}
 
@@ -1160,17 +1174,42 @@ class DuplicateRefundIn(BaseModel):
 
 @router.post("/admin/payments/duplicates/{order_id}/refunded")
 async def mark_duplicate_refunded(order_id: str, body: DuplicateRefundIn, request: Request, admin: dict = Depends(require_finance_admin)):
-    """Records that the extra captured payment was returned to the customer through the gateway. Lifts the payout hold."""
-    r = await db.orders.update_one(
-        {"id": order_id, "duplicate_payments": {"$elemMatch": {"session_id": body.session_id, "status": "refund_due"}}},
-        {"$set": {"duplicate_payments.$.status": "refunded", "duplicate_payments.$.refund_reference": body.reference.strip(),
-                  "duplicate_payments.$.refunded_by": admin["id"], "duplicate_payments.$.refunded_at": now_iso()}})
-    if not r.modified_count:
+    """Records that the extra captured payment was returned to the customer through the gateway. Lifts the payout hold.
+    OWNER-APPROVED P0-02: this removes what the customer is owed, so it is only REQUESTED here; a different finance
+    administrator approves it in Operations, Approvals, and only then is the duplicate marked refunded."""
+    from financial_approvals import submit_for_target
+    o = await db.orders.find_one({"id": order_id, "duplicate_payments": {"$elemMatch": {"session_id": body.session_id, "status": "refund_due"}}},
+                                 {"_id": 0, "order_number": 1, "duplicate_payments": 1})
+    if not o:
         raise HTTPException(status_code=409, detail="No refund-due duplicate payment with this session on this order.")
-    await db.payment_transactions.update_one({"session_id": body.session_id}, {"$set": {"refund_status": "refunded"}})
-    await log_audit(admin, "duplicate_payment_refunded", "order", order_id,
-                    new_value={"session_id": body.session_id, "reference": body.reference.strip(), "note": body.note.strip()}, request=request)
-    return {"ok": True}
+    dup = next(d for d in o["duplicate_payments"] if d.get("session_id") == body.session_id and d.get("status") == "refund_due")
+    payload = {"order_id": order_id, "session_id": body.session_id, "reference": body.reference.strip(), "note": body.note.strip()}
+    summary = {"order": o.get("order_number") or order_id, "amount": dup.get("amount"), "gateway_refund_reference": body.reference.strip()}
+    return await submit_for_target("duplicate_refund", f"{order_id}:{body.session_id}", payload, admin,
+                                   body.note.strip() or f"Gateway refund {body.reference.strip()}", request, summary)
+
+
+async def execute_duplicate_refund(a: dict, checker: dict, request: Optional[Request]) -> dict:
+    """P0-02: the approved marking (the approval framework has already refused the maker as checker). Conditional on the duplicate
+    still being refund-due; idempotent (an interrupted approval finished again applies once)."""
+    p = a["payload"]
+    now = now_iso()
+    r = await db.orders.update_one(
+        {"id": p["order_id"], "duplicate_payments": {"$elemMatch": {"session_id": p["session_id"], "status": "refund_due"}}},
+        {"$set": {"duplicate_payments.$.status": "refunded", "duplicate_payments.$.refund_reference": p["reference"],
+                  "duplicate_payments.$.refunded_by": a["maker_id"], "duplicate_payments.$.approved_by": checker["id"],
+                  "duplicate_payments.$.approval_id": a["id"], "duplicate_payments.$.refunded_at": now}})
+    if not r.modified_count and not await db.orders.find_one(
+            {"id": p["order_id"], "duplicate_payments": {"$elemMatch": {"session_id": p["session_id"], "approval_id": a["id"]}}}, {"_id": 1}):
+        raise HTTPException(status_code=409, detail="This duplicate payment is no longer waiting for a refund. Nothing was changed.")
+    await db.payment_transactions.update_one({"session_id": p["session_id"]}, {"$set": {"refund_status": "refunded"}})
+    if r.modified_count or not await db.audit_logs.find_one({"entity_id": p["order_id"], "action": "duplicate_payment_refunded",
+                                                             "new_value.approval_id": a["id"]}, {"_id": 1}):
+        # written once; also after a crash between the marking and this record (review #6)
+        await log_audit(checker, "duplicate_payment_refunded", "order", p["order_id"],
+                        new_value={"session_id": p["session_id"], "reference": p["reference"], "note": p["note"],
+                                   "requested_by": a["maker_id"], "approval_id": a["id"]}, request=request)
+    return {"message": "Duplicate payment marked refunded."}
 
 
 class UpiReject(BaseModel):

@@ -110,12 +110,22 @@ async def settlements() -> dict:
         if not await db.vendor_ledger.find_one({"source_key": f"settle:{s['id']}"}, {"_id": 1}):
             ledger_missing += 1
             issues.append({"settlement_id": s["id"], "number": s.get("number"), "issue": "paid_without_ledger_entry"})
+    # Programme 03-F (audit): the reverse direction - a settlement payment posted to the ledger whose settlement is not `paid`
+    ledger_orphan = 0
+    async for e in db.vendor_ledger.find({"source_key": {"$regex": "^settle:"}}, {"_id": 0, "source_key": 1, "vendor_id": 1}):
+        sid = e["source_key"].split(":", 1)[1]
+        st = (await db.settlements.find_one({"id": sid}, {"_id": 0, "status": 1}) or {}).get("status")
+        if st != "paid":
+            ledger_orphan += 1
+            issues.append({"settlement_id": sid, "vendor_id": e.get("vendor_id"), "issue": "ledger_payment_without_paid_settlement",
+                           "settlement_status": st})
     multi = await db.settlements.aggregate([{"$match": {"status": {"$in": ["requested", "approved"]}}},
                                             {"$group": {"_id": "$vendor_id", "n": {"$sum": 1}}}, {"$match": {"n": {"$gt": 1}}}]).to_list(None)
     issues += [{"vendor_id": m["_id"], "issue": "more_than_one_open_settlement"} for m in multi]
     return _domain({"with_snapshot": a["with_snapshot"], "legacy_without_snapshot": a["legacy_without_snapshot"],
-                    "snapshot_issues": len(a["issues"]), "ledger_entry_missing": ledger_missing, "open_rule_issues": len(multi)}, issues,
-                   ("snapshot_issues", "ledger_entry_missing", "open_rule_issues"))
+                    "snapshot_issues": len(a["issues"]), "ledger_entry_missing": ledger_missing, "open_rule_issues": len(multi),
+                    "ledger_payment_without_paid_settlement": ledger_orphan}, issues,
+                   ("snapshot_issues", "ledger_entry_missing", "open_rule_issues", "ledger_payment_without_paid_settlement"))
 
 
 async def vendor_ledger() -> dict:
@@ -133,8 +143,10 @@ async def vendor_ledger() -> dict:
 async def refunds() -> dict:
     from returns_routes import ensure_cases_for_flagged_orders
     dry = await ensure_cases_for_flagged_orders(dry_run=True, max_seconds=20)       # per obligation kind, dry run (writes nothing)
-    missing = sum(int((r or {}).get("eligible", 0)) for k, r in dry.items() if k != "refund_holds")
+    missing = sum(int((r or {}).get("eligible", 0)) for k, r in dry.items() if k not in ("refund_holds", "reopen_covered"))
     holds_out_of_sync = int((dry.get("refund_holds") or {}).get("eligible", 0))      # Programme 03-E: reservations to release
+    # owner-approved P03B-OD-02: covered obligations whose covering case closed without a refund and that are not re-opened yet
+    to_reopen = int((dry.get("reopen_covered") or {}).get("eligible", 0))
     # P03-A15: money in on a cancelled order with NO obligation marker and NO case is invisible to the marker-driven sweep
     # (audit P03-A01 customer cancel, P03-A02 late payment crash, P03-A03 COD resolve after cancel). Reported, never repaired here.
     unmarked = []
@@ -146,9 +158,10 @@ async def refunds() -> dict:
     states = {s: await db.refund_cases.count_documents({"status": s})
               for s in ("awaiting_review", "initiated", "confirmed", "failed", "resolved")}
     return _domain({"obligations_without_case": missing, "unrecorded_cancelled_money": len(unmarked), "cases_failed": states["failed"],
-                    "refund_holds_out_of_sync": holds_out_of_sync,
+                    "refund_holds_out_of_sync": holds_out_of_sync, "obligations_to_reopen": to_reopen,
                     **{f"cases_{k}": v for k, v in states.items() if k != "failed"}}, unmarked,
-                   ("obligations_without_case", "unrecorded_cancelled_money", "cases_failed", "refund_holds_out_of_sync"))
+                   ("obligations_without_case", "unrecorded_cancelled_money", "cases_failed", "refund_holds_out_of_sync",
+                    "obligations_to_reopen"))
 
 
 async def commissions() -> dict:
@@ -199,6 +212,7 @@ async def liabilities() -> dict:
     """Programme 03-B (P03-A01 / P03-A02): every captured payment is accounted for - a valid sale, a recorded refund obligation,
     a refund in progress / done, or a pending late-payment decision; and no obligation is duplicated or orphaned."""
     issues, c = [], {"cancelled_money_without_obligation": 0, "late_payment_unresolved": 0, "late_payment_pending": 0,
+                     "liabilities_awaiting_cash": 0,
                      "refund_owed_order_active": 0, "refund_owed_order_has_revenue": 0, "duplicate_order_liability": 0,
                      "liabilities_exceed_money_in": 0, "orphan_liability": 0, "duplicate_payment_reference": 0}
     now = now_iso()
@@ -206,7 +220,9 @@ async def liabilities() -> dict:
     q = {"status": "cancelled", "payment_status": {"$in": ["paid", "partially_refunded"]}, "needs_refund": {"$ne": True},
          "refund_due_cancel": {"$ne": True}, "fulfilments.refund_due": {"$ne": True}, "late_payment_due": {"$exists": False}}
     async for o in db.orders.find(q, {"_id": 0, "id": 1, "order_number": 1, "paid_session_id": 1, "total_paise": 1, "total": 1}):
-        if not await db.refund_cases.find_one({"order_id": o["id"]}, {"_id": 1}):
+        # Programme 03-F (P03F-R05 visibility): only a case that still promises or paid money counts - one closed WITHOUT a refund
+        # (e.g. the case that covered this order's cancellation) leaves the money unaccounted for (owner decision P03B-OD-02)
+        if not await db.refund_cases.find_one({"order_id": o["id"], **COVERING}, {"_id": 1}):
             c["cancelled_money_without_obligation"] += 1
             sid, gw = await _gateway(o)
             issues.append(_issue("critical", "cancelled_order_with_captured_money_and_no_obligation", "open_refund_obligation",
@@ -243,6 +259,12 @@ async def liabilities() -> dict:
         o = await db.orders.find_one({"id": g["_id"]}, {"_id": 0, "id": 1, "order_number": 1, "payment_status": 1, "total_paise": 1,
                                                         "total": 1, "paid_session_id": 1, "refunded_paise": 1, "refunded_amount": 1,
                                                         "payment_method": 1, "cod_collected_paise": 1, "cod_excess_paise": 1})
+        if o and o.get("payment_method") == "cod" and o.get("payment_status") not in MONEY_IN and await db.refund_cases.count_documents(
+                {"order_id": o["id"], "status": {"$in": list(LIABILITY_LIVE_STATES)}, "awaiting_cash": {"$ne": True}}) == 0:
+            # Programme 03-F (owner-approved P03E-R06, COD only): cases waiting for COD cash reserve nothing until it is recorded -
+            # legitimate. Other orders without money in are still reported (unchanged 03-B behaviour).
+            c["liabilities_awaiting_cash"] = c.get("liabilities_awaiting_cash", 0) + 1
+            continue
         if not o or o.get("payment_status") not in MONEY_IN:
             c["orphan_liability"] += 1
             issues.append(_issue("medium", "liability_without_money_in", "finance_review", o or {"id": g["_id"]},

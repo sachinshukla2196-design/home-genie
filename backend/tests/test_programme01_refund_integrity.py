@@ -149,8 +149,12 @@ def test_zero_value_case_can_never_be_confirmed(w):
     r = w.confirm("fin2", cid, "UTR-RI-ZERO")
     assert r.status_code == 409 and "zero" in r.json()["detail"]
     assert w.case(cid)["status"] == "initiated" and w.events(o["id"]) == []
-    # the legitimate way to close it is an explicit finance decision without a refund
-    assert w.act("fin", cid, "resolve", note="Duplicate case, nothing owed").status_code == 200
+    # the legitimate way to close it is an explicit finance decision without a refund - owner-approved P0-02: requested by one
+    # finance admin, applied only once a different one approves it
+    r = w.act("fin", cid, "resolve", note="Duplicate case, nothing owed")
+    assert r.status_code == 200 and r.json()["status"] == "pending_approval" and w.case(cid)["status"] == "initiated"
+    assert w.approve("fin", r.json()["approval"]["id"]).status_code == 403                 # the requester cannot approve it
+    assert w.approve("fin2", r.json()["approval"]["id"]).status_code == 200
     assert w.case(cid)["outcome"] == "no_refund"
 
 

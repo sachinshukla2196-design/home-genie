@@ -108,10 +108,21 @@ def test_duplicate_payments_are_finance_only_and_recording_the_refund_lifts_the_
     body = {"session_id": "cs_dup1", "reference": "RFND-GW-0001"}
     assert c.post(f"/api/admin/payments/duplicates/{S['o']['id']}/refunded", json=body, headers=_hdr("sup")).status_code == 403
     assert c.post(f"/api/admin/payments/duplicates/{S['o']['id']}/refunded", json={**body, "reference": "x"}, headers=_hdr("fin")).status_code == 422
-    assert c.post(f"/api/admin/payments/duplicates/{S['o']['id']}/refunded", json=body, headers=_hdr("fin")).status_code == 200
+    # owner-approved P0-02: marking it refunded removes what the customer is owed, so one finance admin requests it and a
+    # different one approves it (it was a single step before); a repeat request returns the one already waiting
+    r = c.post(f"/api/admin/payments/duplicates/{S['o']['id']}/refunded", json=body, headers=_hdr("fin"))
+    assert r.status_code == 200 and r.json()["status"] == "pending_approval"
+    waiting = order()
+    assert waiting["duplicate_payments"][0]["status"] == "refund_due" and _run(c, lambda: payout_block(waiting)) == "duplicate_payment_refund_due"
+    again = c.post(f"/api/admin/payments/duplicates/{S['o']['id']}/refunded", json=body, headers=_hdr("fin"))
+    assert again.status_code == 200 and again.json()["already"] and again.json()["approval"]["id"] == r.json()["approval"]["id"]
+    aid = r.json()["approval"]["id"]
+    assert c.post(f"/api/admin/finance/approvals/{aid}/approve", json={"note": ""}, headers=_hdr("fin")).status_code == 403
+    assert c.post(f"/api/admin/finance/approvals/{aid}/approve", json={"note": ""}, headers=_hdr("super")).status_code == 200
     assert c.post(f"/api/admin/payments/duplicates/{S['o']['id']}/refunded", json=body, headers=_hdr("fin")).status_code == 409
     d = order()["duplicate_payments"][0]
     assert d["status"] == "refunded" and d["refund_reference"] == "RFND-GW-0001" and d["refunded_by"] == S["fin"]["id"]
+    assert d["approved_by"] == S["super"]["id"] and d["approval_id"] == aid
     o2 = order()
     # the duplicate-payment hold is lifted (this order is still held for its open refund case and contested return)
     assert _run(c, lambda: payout_block(o2)) == "open_return_or_refund"

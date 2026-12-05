@@ -14,7 +14,7 @@ from pagination import clamp_page, page_meta
 from money import to_paise, paise_to_float, paise_of
 from stock import run_intents, intent
 
-from core import (db, now_iso, new_id, require_admin, get_settings, P_PUBLIC, VENDOR_ADMIN_ROLES,
+from core import (db, now_iso, new_id, require_admin, get_settings, P_PUBLIC, VENDOR_ADMIN_ROLES, return_window_change_entry,
                   add_wallet_transaction, wallet_apply, create_notification, log_audit,
                   clean_user, mask_aadhaar, password_update)
 
@@ -998,6 +998,7 @@ class SettingsBody(BaseModel):
     company_email: Optional[str] = None
     company_phone: Optional[str] = None
     company_address: Optional[str] = None
+    return_window_reason: Optional[str] = Field(default=None, max_length=300)   # D-05: required when return_window_days changes
 
 
 # Settings that change who is paid how much, when, or under which checks. Any admin may still edit the others.
@@ -1031,16 +1032,36 @@ def _settings_problems(new: dict) -> list:
 @router.put("/settings")
 async def admin_update_settings(body: SettingsBody, request: Request, admin: dict = Depends(require_admin)):
     old = await get_settings()
-    upd = {k: v for k, v in body.model_dump().items() if v is not None}
+    upd = {k: v for k, v in body.model_dump(exclude={"return_window_reason"}).items() if v is not None}
     changed_money = [k for k in MONEY_POLICY_SETTINGS if k in upd and upd[k] != old.get(k)]
+    if "return_window_days" in upd and "return_window_days" not in changed_money:
+        upd.pop("return_window_days")      # D-05: an unchanged window is never rewritten (it could undo a concurrent change; review #7)
     if changed_money and admin.get("role") not in MONEY_ADMIN_ROLES:
         raise HTTPException(status_code=403, detail="Only a finance administrator can change: " + ", ".join(changed_money) + ".")
+    entry = None
+    if "return_window_days" in changed_money:
+        # OWNER-APPROVED D-05: the return window (the commission hold frozen into each plan) - only the authorised role, with a
+        # reason. The history entry is written in the SAME update as the new value, then audited.
+        entry = return_window_change_entry(admin, "business_settings.return_window_days", old.get("return_window_days"),
+                                           upd["return_window_days"], body.return_window_reason)
     problems = _settings_problems({**{k: old.get(k) for k in _PCT}, **upd})
     if problems:
         raise HTTPException(status_code=422, detail="; ".join(problems))
-    await db.business_settings.update_one({"id": "business_settings"}, {"$set": upd})
+    if entry:
+        # compare-and-set on the old window, so two concurrent changes cannot both be recorded against the same old value
+        r = await db.business_settings.update_one({"id": "business_settings", "return_window_days": old.get("return_window_days")},
+                                                  {"$set": upd, "$push": {"return_window_history": entry}})
+        if r.matched_count != 1:
+            raise HTTPException(status_code=409, detail="The return window was just changed by someone else. Refresh and try again.")
+    else:
+        await db.business_settings.update_one({"id": "business_settings"}, {"$set": upd})
     await log_audit(admin, "settings_updated", "business_settings", "business_settings",
-                    old_value=old, new_value=upd, request=request)
+                    old_value={k: v for k, v in old.items() if k != "return_window_history"},
+                    new_value={**upd, **({"return_window_reason": entry["reason"]} if entry else {})}, request=request)
+    if entry:
+        await log_audit(admin, "return_window_changed", "business_settings", "business_settings",
+                        old_value={"return_window_days": entry["old"]},
+                        new_value={"return_window_days": entry["new"], "reason": entry["reason"], "setting": entry["setting"]}, request=request)
     return await get_settings()
 
 
@@ -1399,15 +1420,18 @@ async def apply_wallet_credit(body: WalletCreditBody, request: Optional[Request]
     paise = to_paise(body.amount)
     op = f"admin_credit:{body.request_id}"
     existing = await db.wallet_transactions.find_one({"op_key": op}, {"_id": 0})
-    if existing:
-        if existing.get("user_id") != u["id"] or existing.get("amount_paise") != paise:
-            raise HTTPException(status_code=409, detail="This request_id was already used for a different credit.")
-        return {"message": "This credit was already applied.", "already": True, "distributor_id": did, "amount": paise_to_float(paise)}
+    if existing and (existing.get("user_id") != u["id"] or existing.get("amount_paise") != paise):
+        raise HTTPException(status_code=409, detail="This request_id was already used for a different credit.")
     from financial_ops import ensure_ledger, move_wallet_once
-    await ensure_ledger({"id": new_id(), "user_id": u["id"], "type": "MANUAL_ADMIN_CREDIT", "direction": "credit", "status": "CREDITED",
-                         "amount": paise_to_float(paise), "amount_paise": paise, "reference": f"admin:{admin.get('distributor_id', '')}",
-                         "description": body.reason, "op_key": op, "created_by": admin["id"], "created_at": now_iso()})
+    if not existing:
+        await ensure_ledger({"id": new_id(), "user_id": u["id"], "type": "MANUAL_ADMIN_CREDIT", "direction": "credit", "status": "CREDITED",
+                             "amount": paise_to_float(paise), "amount_paise": paise, "reference": f"admin:{admin.get('distributor_id', '')}",
+                             "description": body.reason, "op_key": op, "created_by": admin["id"], "created_at": now_iso()})
+    # Programme 03-F (audit #3): the wallet move is keyed (`applied_ops`), so it is always attempted - a request interrupted after
+    # its ledger row was written is completed by the retry instead of being reported "already applied" with the wallet unmoved.
     moved = await move_wallet_once(u["id"], {"available_balance": paise, "total_earned": paise}, op)
+    if existing and not moved:
+        return {"message": "This credit was already applied.", "already": True, "distributor_id": did, "amount": paise_to_float(paise)}
     if moved:
         await create_notification(u["id"], "wallet", f"₹{int(paise // 100)} credited",
                                   f"{body.reason} — ₹{paise_to_float(paise)} added to your wallet.",

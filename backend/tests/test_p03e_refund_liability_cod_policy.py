@@ -9,7 +9,6 @@ read and its write); crashes are raised at real points and recovered by the prod
 the isolated test MongoDB only; no courier, gateway, refund provider or notification provider is called.
 Run in its own process: `pytest tests/test_p03d_cod_refund_integrity.py -n 0`.
 """
-import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 
@@ -136,6 +135,13 @@ def _case_action(c, case_id, who, action, **kw):
     return c.post(f"/api/admin/refund-cases/{case_id}/action", headers=_hdr(who), json={"action": action, **kw})
 
 
+def _writeoff(c, case_id, maker="fin", checker="sup", note="Customer withdrew the refund request"):
+    """Owner-approved P0-02: a close without refund is requested by one finance admin and applied by a different one."""
+    r = _case_action(c, case_id, maker, "resolve", note=note)
+    assert r.status_code == 200 and r.json()["status"] == "pending_approval", r.text
+    return c.post(f"/api/admin/finance/approvals/{r.json()['approval']['id']}/approve", headers=_hdr(checker), json={"note": ""})
+
+
 def _confirm(c, case_id, who="fin2", ref="UTR-P3D-0001"):
     return _case_action(c, case_id, who, "confirm", reference=ref, confirmation_type="manual_reconciliation",
                         note="Bank statement checked: cash returned to the customer")
@@ -175,12 +181,9 @@ def _issues(d, oid):
 
 
 def _fingerprint(c):
-    async def go():
-        out = {}
-        for name in sorted(await db.list_collection_names()):
-            out[name] = sorted(json.dumps(d, default=str, sort_keys=True) for d in await db[name].find({}).to_list(None))
-        return out
-    return _run(c, go)
+    """Whole database, minus documents MongoDB's TTL monitor may delete meanwhile (P03E-FLAKY-02: tests/fingerprint_util.py)."""
+    from fingerprint_util import db_fingerprint
+    return c.portal.call(lambda: db_fingerprint(db))
 
 
 def _after_first_read(monkeypatch, oid, action, match=None):
@@ -315,7 +318,7 @@ def test_e1_closing_or_lowering_a_case_releases_its_reservation(c):
     a, _ = _open(c, o, total, f"low:{o['id']}")
     assert _case_action(c, a["id"], "fin", "initiate", method="bank_transfer", amount=(total - 30000) / 100).status_code == 200
     assert _holds(c, o["id"])[0]["amount_paise"] == total - 30000              # lowered case → smaller reservation
-    assert _case_action(c, a["id"], "sup", "resolve", note="Customer withdrew the refund request").status_code == 200
+    assert _writeoff(c, a["id"]).status_code == 200                              # P0-02: requested, then approved by another
     assert _holds(c, o["id"]) == []                                              # closed without refund → released
     b, _ = _open(c, o, total, f"again:{o['id']}")
     assert b["amount_paise"] == total
@@ -347,8 +350,11 @@ def test_e1_crash_before_the_hold_release_is_conservative_and_repaired(c, monkey
     o = _paid(c)
     total = _get(c, o["id"])["total_paise"]
     a, _ = _open(c, o, total, f"crash:{o['id']}")
-    _fault_at(monkeypatch, returns_routes, "case_action_before_hold_sync")
-    assert _case_action(c, a["id"], "sup", "resolve", note="Customer withdrew the refund request").status_code == 500
+    # P0-02: the close without refund now runs inside the approved write-off; the same crash point (case closed, reservation not
+    # yet released) is injected there. The approval reports the interruption and stays finishable (never re-applied twice).
+    _fault_at(monkeypatch, returns_routes, "writeoff_after_resolve")
+    assert _writeoff(c, a["id"]).status_code == 503
+    assert next(x for x in _cases(c, o["id"]) if x["id"] == a["id"])["status"] == "resolved"
     monkeypatch.setattr(returns_routes, "_fault", lambda p, **ctx: None)
     assert len(_holds(c, o["id"])) == 1                                         # still reserved: never too little
     import asyncio

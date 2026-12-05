@@ -66,7 +66,10 @@ FULL = {"commission_direct_pct": 30, "commission_referral_pct": 10, "commission_
 
 
 def test_every_settings_field_round_trips(c):
-    r = c.put("/api/admin/settings", json=FULL, headers=_hdr("fin"))
+    # Owner-approved D-05 (Programme 03 closeout): the return window is changed only by a super admin, with a reason; a finance
+    # admin keeps every other money setting. (Before D-05 the finance admin saved the whole form, window included.)
+    assert c.put("/api/admin/settings", json=FULL, headers=_hdr("fin")).status_code == 403
+    r = c.put("/api/admin/settings", json={**FULL, "return_window_reason": "Round-trip test of every field"}, headers=_hdr("super"))
     assert r.status_code == 200, r.text
     got = c.get("/api/admin/settings", headers=_hdr("sup")).json()
     for k, v in FULL.items():

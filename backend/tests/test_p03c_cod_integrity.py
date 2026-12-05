@@ -10,7 +10,6 @@ In-process, THROWAWAY database (isolated test MongoDB only). No gateway, courier
 Run in its own process: `pytest tests/test_p03c_cod_integrity.py -n 0`.
 """
 import asyncio
-import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 
@@ -169,12 +168,9 @@ def _cod(c):
 
 
 def _fingerprint(c):
-    async def go():
-        out = {}
-        for name in sorted(await db.list_collection_names()):
-            out[name] = sorted(json.dumps(d, default=str, sort_keys=True) for d in await db[name].find({}).to_list(None))
-        return out
-    return _run(c, go)
+    """Whole database, minus documents MongoDB's TTL monitor may delete meanwhile (P03E-FLAKY-02: tests/fingerprint_util.py)."""
+    from fingerprint_util import db_fingerprint
+    return c.portal.call(lambda: db_fingerprint(db))
 
 
 def _after_first_read(monkeypatch, oid, action, match=None):

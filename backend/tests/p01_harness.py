@@ -124,6 +124,16 @@ class World:
     def act(self, who, cid, action, **kw):
         return self.c.post(f"/api/admin/refund-cases/{cid}/action", headers=hdr(self.S[who]["id"]), json={"action": action, **kw})
 
+    def approve(self, who, approval_id):
+        return self.c.post(f"/api/admin/finance/approvals/{approval_id}/approve", headers=hdr(self.S[who]["id"]), json={"note": ""})
+
+    def writeoff(self, maker, checker, cid, note):
+        """Owner-approved P0-02: closing a case WITHOUT a refund is requested by one finance admin and applied only when a
+        different one approves it. Returns the approval response."""
+        r = self.act(maker, cid, "resolve", note=note)
+        assert r.status_code == 200 and r.json()["status"] == "pending_approval", r.text
+        return self.approve(checker, r.json()["approval"]["id"])
+
     def confirm(self, who, cid, ref):
         return self.act(who, cid, "confirm", reference=ref, confirmation_type="manual_reconciliation", note="Verified against the bank statement")
 

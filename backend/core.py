@@ -196,6 +196,21 @@ async def require_admin(user: dict = Depends(get_current_user)):
 # OWNER-APPROVED (Vendor V1.1): only these roles run the vendor lifecycle (create, invite, approve, reject, suspend, reinstate,
 # product decisions, document review). support_admin and accounts_admin keep read access and their own areas only.
 VENDOR_ADMIN_ROLES = ("super_admin", "admin")
+# OWNER-APPROVED D-05 (Programme 03 closeout): the return window decides when money becomes payable (vendor settlements and
+# HomeGenie commission), so only this role may change it - with a reason, recorded on the setting and in the audit log.
+RETURN_WINDOW_ROLES = ("super_admin",)
+RETURN_WINDOW_REASON_MIN = 5
+
+
+def return_window_change_entry(admin: dict, setting: str, old, new, reason: str) -> dict:
+    """D-05: the gate and the history entry shared by both return-window settings (`returns_policy.window_days` - customer
+    returns and payout eligibility - and `business_settings.return_window_days` - the commission hold frozen into each plan)."""
+    if admin.get("role") not in RETURN_WINDOW_ROLES:
+        raise HTTPException(status_code=403, detail="Only a super admin can change the return window.")
+    reason = (reason or "").strip()
+    if len(reason) < RETURN_WINDOW_REASON_MIN:
+        raise HTTPException(status_code=400, detail="Give a reason for changing the return window (at least 5 characters).")
+    return {"setting": setting, "old": old, "new": new, "reason": reason, "by": admin["id"], "role": admin.get("role"), "at": now_iso()}
 
 
 async def require_vendor_admin(user: dict = Depends(require_admin)):

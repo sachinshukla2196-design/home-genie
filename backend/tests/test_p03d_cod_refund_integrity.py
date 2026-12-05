@@ -6,7 +6,6 @@ read and its write); crashes are raised at real points and recovered by the prod
 the isolated test MongoDB only; no courier, gateway, refund provider or notification provider is called.
 Run in its own process: `pytest tests/test_p03d_cod_refund_integrity.py -n 0`.
 """
-import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 
@@ -171,12 +170,9 @@ def _issues(d, oid):
 
 
 def _fingerprint(c):
-    async def go():
-        out = {}
-        for name in sorted(await db.list_collection_names()):
-            out[name] = sorted(json.dumps(d, default=str, sort_keys=True) for d in await db[name].find({}).to_list(None))
-        return out
-    return _run(c, go)
+    """Whole database, minus documents MongoDB's TTL monitor may delete meanwhile (P03E-FLAKY-02: tests/fingerprint_util.py)."""
+    from fingerprint_util import db_fingerprint
+    return c.portal.call(lambda: db_fingerprint(db))
 
 
 def _after_first_read(monkeypatch, oid, action, match=None):
@@ -612,7 +608,14 @@ def test_f1_a_refund_for_a_cod_return_cannot_be_started_before_the_cash_is_recor
     r = _case_action(c, case["id"], "fin", "initiate", method="bank_transfer")
     assert r.status_code == 409 and "not recorded yet" in r.json()["detail"], r.text
     assert _run(c, lambda: db.refund_cases.find_one({"id": case["id"]}, {"_id": 0}))["status"] == "awaiting_review"
-    assert "liability_without_money_in" in _issues(_liab(c), o["id"])          # surfaced for finance meanwhile
+    # Programme 03-F, owner-approved P03E-R06 (this line used to expect a `liability_without_money_in` issue): the case is tracked
+    # while waiting for the cash, reserves NOTHING, and is counted for finance as waiting - no longer reported as an orphan.
+    case = _run(c, lambda: db.refund_cases.find_one({"id": case["id"]}, {"_id": 0}))
+    assert case.get("awaiting_cash") is True
+    hold = next(h for h in _get(c, o["id"]).get("refund_holds") or [] if h["key"] == case["source_key"])
+    assert hold["awaiting_cash"] is True and hold["amount_paise"] == 0
+    liab = _liab(c)
+    assert "liability_without_money_in" not in _issues(liab, o["id"]) and liab["checks"]["liabilities_awaiting_cash"] >= 1
     assert _collect(c, o).status_code == 200                                   # the courier's cash is now recorded
     assert _case_action(c, case["id"], "fin", "initiate", method="bank_transfer").status_code == 200
     assert _confirm(c, case["id"], ref="UTR-F1-1").status_code == 200

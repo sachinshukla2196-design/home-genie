@@ -23,7 +23,10 @@ STALE_APPROVING = timedelta(minutes=5)
 router = APIRouter(prefix="/api/admin/finance/approvals", tags=["finance-approvals"])
 
 FINANCE_ROLES = ("super_admin", "accounts_admin")
-KINDS = {"wallet_credit": "Manual wallet credit", "vendor_adjustment": "Vendor ledger adjustment"}
+KINDS = {"wallet_credit": "Manual wallet credit", "vendor_adjustment": "Vendor ledger adjustment",
+         # OWNER-APPROVED P0-02 (Programme 03 closeout): actions that reduce or remove a financial obligation need a second person
+         "refund_writeoff": "Close refund case without refund (write-off)",
+         "duplicate_refund": "Duplicate payment marked refunded"}
 
 
 def require_finance_admin(admin: dict = Depends(require_admin)) -> dict:
@@ -34,10 +37,11 @@ def require_finance_admin(admin: dict = Depends(require_admin)) -> dict:
 
 def _public(a: dict) -> dict:
     return {k: a.get(k) for k in ("id", "kind", "label", "status", "summary", "reason", "maker_id", "maker_role", "created_at",
-                                  "checker_id", "decided_at", "decision_note", "result")}
+                                  "checker_id", "decided_at", "decision_note", "result", "target")}
 
 
-async def submit(kind: str, key: str, payload: dict, maker: dict, reason: str, request: Optional[Request], summary: dict) -> dict:
+async def submit(kind: str, key: str, payload: dict, maker: dict, reason: str, request: Optional[Request], summary: dict,
+                 target: Optional[str] = None) -> dict:
     if kind not in KINDS:
         raise HTTPException(status_code=400, detail="Unknown controlled action.")
     aid = f"{kind}:{key}"
@@ -47,7 +51,8 @@ async def submit(kind: str, key: str, payload: dict, maker: dict, reason: str, r
             raise HTTPException(status_code=409, detail="This request key was already used for a different request.")
         return {"status": existing["status"], "approval": _public(existing), "already": True}
     doc = {"_id": aid, "id": aid, "kind": kind, "label": KINDS[kind], "status": "pending", "payload": payload, "summary": summary,
-           "reason": (reason or "").strip(), "maker_id": maker["id"], "maker_role": maker.get("role"), "created_at": now_iso()}
+           "reason": (reason or "").strip(), "maker_id": maker["id"], "maker_role": maker.get("role"), "created_at": now_iso(),
+           **({"target": target} if target else {})}
     try:
         await db.financial_approvals.insert_one(doc)
     except Exception:                                     # a concurrent duplicate submission: report the stored one
@@ -58,8 +63,33 @@ async def submit(kind: str, key: str, payload: dict, maker: dict, reason: str, r
             "message": "Request recorded. A different finance administrator must approve it before anything moves."}
 
 
+async def submit_for_target(kind: str, target: str, payload: dict, maker: dict, reason: str, request: Optional[Request],
+                            summary: dict) -> dict:
+    """P0-02: one open request per thing acted on (`target`, e.g. a refund case). A request still waiting is returned as it is
+    (a double click or a second admin never makes a second one); after a rejected or failed one, a new request may be made -
+    its key is numbered from the earlier requests for the same target, so the stored decisions are never overwritten."""
+    if kind not in KINDS:
+        raise HTTPException(status_code=400, detail="Unknown controlled action.")
+    waiting = await db.financial_approvals.find_one({"kind": kind, "target": target, "status": {"$in": ["pending", "approving"]}})
+    if waiting:
+        return {"status": "pending_approval", "approval": _public(waiting), "already": True,
+                "message": "This is already waiting for a different finance administrator to approve it."}
+    n = await db.financial_approvals.count_documents({"kind": kind, "target": target})
+    out = await submit(kind, f"{target}:{n}", payload, maker, reason, request, summary, target=target)
+    if out.get("already") and out["status"] in ("pending", "approving"):
+        out = {**out, "status": "pending_approval",
+               "message": "This is already waiting for a different finance administrator to approve it."}
+    return out
+
+
 async def _execute(a: dict, checker: dict, request: Optional[Request]) -> dict:
     p = a["payload"]
+    if a["kind"] == "refund_writeoff":
+        from returns_routes import execute_writeoff
+        return await execute_writeoff(a, checker, request)
+    if a["kind"] == "duplicate_refund":
+        from shop_routes import execute_duplicate_refund
+        return await execute_duplicate_refund(a, checker, request)
     if a["kind"] == "wallet_credit":
         from admin_routes import WalletCreditBody, apply_wallet_credit
         return await apply_wallet_credit(WalletCreditBody(**p), request, checker)
@@ -67,6 +97,24 @@ async def _execute(a: dict, checker: dict, request: Optional[Request]) -> dict:
     body = AdjustmentIn(**{k: p[k] for k in ("amount", "reason", "idempotency_key", "reverses")})
     out = await apply_vendor_adjustment(p["vendor_id"], body, request, checker)
     return {"entry_id": out["entry"]["id"], "created": out["created"]}
+
+
+TRANSIENT_STATUSES = (429, 503, 504)      # P03-A07: refusals that may succeed on a retry (a 409 here is a permanent key conflict)
+
+
+async def _effect_started(a: dict) -> bool:
+    """Has any part of this request's money effect been written (its keyed ledger row)? Such a request is never put back to
+    `pending` (where it could be rejected): it stays `approving` and is finished by approving it again (03-F audit #3)."""
+    p = a.get("payload") or {}
+    if a["kind"] == "refund_writeoff":
+        return bool(await db.refund_cases.find_one({"id": p.get("case_id"), "writeoff.approval_id": a["id"]}, {"_id": 1}))
+    if a["kind"] == "duplicate_refund":
+        return bool(await db.orders.find_one({"id": p.get("order_id"), "duplicate_payments": {"$elemMatch": {
+            "session_id": p.get("session_id"), "approval_id": a["id"]}}}, {"_id": 1}))
+    if a["kind"] == "wallet_credit":
+        return bool(p.get("request_id")) and bool(await db.wallet_transactions.find_one({"op_key": f"admin_credit:{p['request_id']}"}, {"_id": 1}))
+    return bool(p.get("idempotency_key")) and bool(await db.vendor_ledger.find_one(
+        {"source_key": f"adj:{p.get('vendor_id')}:{p['idempotency_key']}"}, {"_id": 1}))
 
 
 class DecisionIn(BaseModel):
@@ -101,12 +149,33 @@ async def approve(approval_id: str, body: DecisionIn, request: Request, admin: d
     try:
         result = await _execute(a, admin, request)
     except HTTPException as e:
+        if e.status_code in TRANSIENT_STATUSES and not await _effect_started(a):
+            # Programme 03-F (P03-A07): a refusal caused by a passing state (protections not ready, rate limit, a timeout) is not a
+            # decision against the request. It goes back to pending - with the error kept - so it can be approved again; both
+            # executors are idempotent on the request's own key, so whatever already ran applies once. Only when nothing was written
+            # yet; a partly applied request stays `approving` (below) so it can only be finished, never rejected.
+            await db.financial_approvals.update_one({"_id": approval_id, "status": "approving", "checker_id": admin["id"]},
+                                                    {"$set": {"status": "pending", "last_error": {"code": e.status_code, "detail": str(e.detail),
+                                                                                                "at": now_iso()}},
+                                                     "$inc": {"attempts": 1}})
+            raise HTTPException(status_code=e.status_code, detail=f"{e.detail} The request is still pending; approve it again to retry.")
+        if e.status_code in TRANSIENT_STATUSES:            # partly applied: keep `approving`; the stale takeover finishes it
+            logger.warning("financial approval %s refused (%s) after its effect started; it stays 'approving'", approval_id, e.status_code)
+            raise HTTPException(status_code=503, detail="The approval was interrupted after it started. Approve it again in a few minutes "
+                                                        "to finish it; it will apply once.")
+        if await _effect_started(a):
+            # 03 decision close-out review #5: part of the effect is already written (e.g. the case is written off and the step after
+            # it was refused): never `failed` - it stays `approving` and is finished by approving it again (applies once)
+            logger.warning("financial approval %s refused (%s) after its effect started; it stays 'approving'", approval_id, e.status_code)
+            raise HTTPException(status_code=503, detail="The approval was interrupted after it started. Approve it again in a few minutes "
+                                                        "to finish it; it will apply once.")
         await db.financial_approvals.update_one({"_id": approval_id}, {"$set": {"status": "failed", "result": {"error": str(e.detail)}}})
         raise
     except Exception:
         logger.exception("financial approval %s interrupted; it stays 'approving' and can be retried", approval_id)
         raise HTTPException(status_code=503, detail="The approval was interrupted. Approve it again in a few minutes to finish it; it will apply once.")
-    result = {k: v for k, v in (result or {}).items() if k in ("message", "already", "amount", "distributor_id", "entry_id", "created")}
+    result = {k: v for k, v in (result or {}).items() if k in ("message", "already", "amount", "distributor_id", "entry_id", "created",
+                                                                 "case_id", "outcome", "reopened")}
     await db.financial_approvals.update_one({"_id": approval_id}, {"$set": {"status": "approved", "decision_note": body.note.strip(),
                                                                             "result": result}})
     await log_audit(admin, "financial_action_approved", a["kind"], approval_id,

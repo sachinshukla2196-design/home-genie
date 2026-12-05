@@ -61,7 +61,9 @@ const Act = ({ onClick, children, danger, testid }) => (
 );
 
 async function run(fn, ok, reload) {
-  try { await fn(); toast.success(ok); reload(); } catch (e) { toast.error(apiError(e)); }
+  // P0-02: an action that now waits for a second finance administrator says so (the server's message), instead of "done"
+  try { const r = await fn(); const d = r && r.data; toast.success(d && d.status === "pending_approval" && d.message ? d.message : ok); reload(); }
+  catch (e) { toast.error(apiError(e)); }
 }
 
 function Approvals({ fin }) {
@@ -86,14 +88,17 @@ function Refunds({ fin }) {
     <div className="mb-3 flex flex-wrap gap-2">{["open", "awaiting_review", "initiated", "confirmed", "failed", "resolved"].map((x) =>
       <button key={x} onClick={() => setStateName(x)} className={`h-9 rounded-full px-4 text-xs font-semibold capitalize ${state === x ? "hg-chip-on text-white" : "hg-chip-off"}`}>{x.replace("_", " ")}</button>)}</div>
     <Table testid="ops-refunds" state={s} empty="No refund cases here." columns={[
-      { h: "Case", r: (c) => <><b className="font-mono">{c.number}</b><div className="text-xs text-muted2">{c.kind} · order {c.order_number || c.order_id?.slice(0, 8)}</div></> },
-      { h: "Amount", r: (c) => rupees(c.amount_paise) },
+      { h: "Case", r: (c) => <><b className="font-mono">{c.number}</b><div className="text-xs text-muted2">{c.kind} · order {c.order_number || c.order_id?.slice(0, 8)}</div>
+        {c.reopen && <div className="mt-1 text-xs font-semibold text-choco-800" data-testid={`refund-reopened-${c.id}`}>Owed again: case {c.reopen.closed_case_number} that covered it was closed without a refund</div>}
+        {c.writeoff && <div className="mt-1 text-xs text-muted2">Closed without refund · approved by a second finance admin</div>}</> },
+      { h: "Amount", r: (c) => <>{rupees(c.amount_paise)}{c.original_amount_paise > c.amount_paise && <div className="text-xs font-semibold text-choco-800" data-testid={`refund-lowered-${c.id}`}>lowered from {rupees(c.original_amount_paise)}</div>}</> },
       { h: "Status", r: (c) => <CaseStatus status={c.status} /> },
       { h: "", r: (c) => <>
         {["awaiting_review", "failed"].includes(c.status) && <Act onClick={() => { const m = ask("Refund method (e.g. upi, bank, gateway):", "upi"); if (m) act(c, { action: c.status === "failed" ? "retry" : "initiate", method: m }, "Refund initiated"); }}>Initiate</Act>}
         {fin && c.status === "initiated" && <Act onClick={() => { const ref = ask("Refund reference (UTR / gateway refund id):"); if (!ref) return; const note = ask("How you verified it (at least 10 characters):", "Verified in bank statement"); if (note) act(c, { action: "confirm", reference: ref, confirmation_type: "manual_reconciliation", note }, "Refund confirmed"); }}>Confirm (other admin)</Act>}
         {c.status === "initiated" && <Act danger onClick={() => { const n = ask("Why did the refund fail?"); if (n) act(c, { action: "fail", note: n }, "Marked failed"); }}>Failed</Act>}
-        {fin && ["confirmed", "awaiting_review"].includes(c.status) && <Act onClick={() => { const n = ask("Closing note:"); if (n) act(c, { action: "resolve", note: n }, "Case closed"); }}>Close</Act>}
+        {fin && c.status === "confirmed" && <Act onClick={() => { const n = ask("Closing note:"); if (n) act(c, { action: "resolve", note: n }, "Case closed"); }}>Close</Act>}
+        {fin && ["awaiting_review", "failed"].includes(c.status) && <Act danger testid={`refund-writeoff-${c.id}`} onClick={() => { const n = ask("Why is no refund owed? (A different finance admin must approve this.)"); if (n) act(c, { action: "resolve", note: n }, "Sent for approval"); }}>Close without refund</Act>}
       </> },
     ]} />
   </>;

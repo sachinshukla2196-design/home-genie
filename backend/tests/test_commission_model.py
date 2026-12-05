@@ -252,7 +252,13 @@ def test_non_finance_admins_cannot_change_money_policy_but_can_save_other_settin
                                  {"return_window_days": -1}, {"return_window_days": 400}, {"point_value": 0}, {"cod_fee": -1}])
 def test_invalid_money_settings_are_refused_even_for_finance(c, bad):
     before = c.get("/api/admin/settings", headers=_hdr(S["super"])).json()
-    assert c.put("/api/admin/settings", headers=_hdr(S["finance"]), json=bad).status_code == 422
+    if "return_window_days" in bad:
+        # Owner-approved D-05: only a super admin (with a reason) may change the return window at all - and an invalid value is
+        # refused even then. A finance admin is refused before validity is considered.
+        assert c.put("/api/admin/settings", headers=_hdr(S["finance"]), json=bad).status_code == 403
+        assert c.put("/api/admin/settings", headers=_hdr(S["super"]), json={**bad, "return_window_reason": "Invalid value test"}).status_code == 422
+    else:
+        assert c.put("/api/admin/settings", headers=_hdr(S["finance"]), json=bad).status_code == 422
     after = c.get("/api/admin/settings", headers=_hdr(S["super"])).json()
     assert all(after[k] == before[k] for k in bad)
 

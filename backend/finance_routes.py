@@ -4,7 +4,7 @@ VENDORS can only READ their own ledger / settlements / COD records. They cannot 
 ADMINS (finance roles) manage policy, adjustments and settlements. Settlements stay disabled until an admin explicitly
 activates the settlement policy; nothing here invents a commission, fee, deduction or schedule.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
@@ -272,6 +272,7 @@ async def apply_vendor_adjustment(vendor_id: str, body: AdjustmentIn, request: O
 
 
 # ================================================================== admin: settlements
+PAY_LEASE_SECONDS = 120      # Programme 03-F: a settlement payment lease left by a crashed request expires after this
 SETTLE_FLOW = {"requested": {"approved", "rejected"}, "approved": {"paid", "rejected", "failed"},
                "paid": set(), "rejected": set(), "failed": set()}
 
@@ -351,6 +352,7 @@ async def settlement_action(sid: str, body: SettlementAction, request: Request, 
         # the open settlements themselves. A refund, a new return case or a payment problem since the request blocks payment.
         payable_now = bal["available_for_settlement_paise"] + bal["settlement_in_progress_paise"]
         if s["amount_paise"] > min(bal["pending_settlement_paise"], payable_now):
+            await _settlement_pay_refused(s, admin, request, bal, "balance_changed_before_payment")
             raise HTTPException(status_code=409, detail="The vendor's balance changed since this settlement was requested. Reject it and create a new one.")
         # Programme 03 (B-023): the snapshot is evidence, not authority. A settlement whose evidence was altered, or whose payee bank
         # details changed after it was requested, is not paid; it is rejected and requested again against the current details.
@@ -369,8 +371,31 @@ async def settlement_action(sid: str, body: SettlementAction, request: Request, 
         sets["approved_by"] = admin["id"]
     if target == "paid":
         sets.update({"paid_by": admin["id"], "reference": body.reference.strip(), "paid_at": now})
-    claim = await db.settlements.update_one({"id": sid, "status": s["status"]},      # atomic: one winner per transition
-                                            {"$set": sets, "$push": {"events": {"status": target, "at": now, "by": admin["id"], "note": (body.note or body.reference).strip()}}})
+    # Programme 03-F (settlement balance pin, P03E-R09; corrected after the 03-F audit): a payment first takes a short lease
+    # (`paying`) while the settlement stays `approved` - it is still the vendor's one open settlement (unique index), still counted
+    # as in progress, and invisible to the posting sweep (which handles `paid` only). The balance is checked again under the lease;
+    # only then does the settlement become `paid` (conditional on the same lease) and its ledger entry get posted. A refusal just
+    # releases the lease: nothing was marked paid, so nothing has to be undone. Every other transition waits for a live lease; a
+    # lease left by a crashed request expires after PAY_LEASE_SECONDS.
+    stale = (datetime.now(timezone.utc) - timedelta(seconds=PAY_LEASE_SECONDS)).isoformat()
+    free = {"$or": [{"paying": {"$exists": False}}, {"paying.at": {"$lt": stale}}]}
+    flt = {"id": sid, "status": s["status"], **free}
+    if target == "paid":
+        lease = await db.settlements.update_one(flt, {"$set": {"paying": {"by": admin["id"], "reference": body.reference.strip(), "at": now}}})
+        if lease.modified_count != 1:
+            raise HTTPException(status_code=409, detail="This settlement was just updated. Refresh and try again.")
+        _settle_fault("settle_after_paid_claim", settlement_id=sid)
+        bal2 = await L.balances(s["vendor_id"])
+        payable2 = bal2["available_for_settlement_paise"] + bal2["settlement_in_progress_paise"]
+        if s["amount_paise"] > min(bal2["pending_settlement_paise"], payable2):
+            await db.settlements.update_one({"id": sid, "paying.by": admin["id"], "paying.at": now}, {"$unset": {"paying": ""}})
+            await _settlement_pay_refused(s, admin, request, bal2, "balance_changed_during_payment")
+            raise HTTPException(status_code=409, detail="The vendor's balance changed while this settlement was being marked paid. "
+                                                        "Nothing was recorded; review the vendor ledger and reject or re-request it.")
+        flt = {"id": sid, "status": s["status"], "paying.by": admin["id"], "paying.at": now}
+    claim = await db.settlements.update_one(flt,      # atomic: one winner per transition
+                                            {"$set": sets, "$unset": {"paying": ""},
+                                             "$push": {"events": {"status": target, "at": now, "by": admin["id"], "note": (body.note or body.reference).strip()}}})
     if claim.modified_count != 1:
         raise HTTPException(status_code=409, detail="This settlement was just updated. Refresh and try again.")
     if target == "paid":
@@ -379,6 +404,18 @@ async def settlement_action(sid: str, body: SettlementAction, request: Request, 
     v = await db.vendors.find_one({"id": s["vendor_id"]}, {"_id": 0, "user_id": 1})
     await create_notification(v["user_id"], "vendor", f"Settlement {s['number']} {target}", f"Your settlement {s['number']} is now {target}.")
     return _admin_settlement_view(await db.settlements.find_one({"id": sid}, {"_id": 0}), full=True)
+
+
+def _settle_fault(point: str, **ctx):
+    """Crash / race injection hook for tests (no-op in the application)."""
+    return None
+
+
+async def _settlement_pay_refused(s: dict, admin: dict, request, bal: dict, reason: str) -> None:
+    """Programme 03-F: a refused settlement payment is visible to finance (audit), with the amounts it was checked against."""
+    await log_audit(admin, "settlement_pay_refused", "settlement", s["id"],
+                    new_value={"reason": reason, "amount_paise": s["amount_paise"], "pending_settlement_paise": bal.get("pending_settlement_paise"),
+                               "available_for_settlement_paise": bal.get("available_for_settlement_paise")}, request=request)
 
 
 def _admin_settlement_view(s: dict, full: bool = False, finance: bool = True) -> dict:
@@ -456,6 +493,22 @@ def _cod_fault(point: str, **ctx):
     return None
 
 
+async def _recover_finance_audit(order: Optional[dict], admin: dict, request, action: str, statuses) -> None:
+    """Programme 03-F (P03F-R07): a crash after a hold was resolved / closed but before its audit record leaves the outcome on the
+    order only. When the SAME reviewer retries, the action is refused as usual, and the missing record is written once from the
+    order's own fields, marked recovered. Nothing else changes."""
+    d = (order or {}).get("cod_discrepancy") or {}
+    statuses = (statuses,) if isinstance(statuses, str) else tuple(statuses)
+    who = d.get("resolved_by") or (d.get("outcome") or {}).get("reviewer")
+    if not order or d.get("status") not in statuses or who != admin["id"]:
+        return
+    if await db.audit_logs.find_one({"entity_id": order["id"], "action": action}, {"_id": 1}):
+        return
+    await log_audit(admin, action, "order", order["id"],
+                    new_value={"recovered": True, "status": d.get("status"), "resolution": d.get("resolution"),
+                               "outcome": d.get("outcome"), "collected_paise": order.get("cod_collected_paise")}, request=request)
+
+
 async def _resolution_refused(admin: dict, order: dict, request) -> None:
     """Programme 03-C: a refused resolution of a hold on a cancelled order is on record (ids and states only)."""
     await log_audit(admin, "cod_discrepancy_resolution_refused", "order", order["id"],
@@ -475,6 +528,7 @@ async def resolve_cod_discrepancy(order_id: str, request: Request, admin: dict =
     from shop_routes import _cod_delivery_fields
     o = await db.orders.find_one({"id": order_id}, {"_id": 0})
     if not o or o.get("payment_status") != "cod_discrepancy":
+        await _recover_finance_audit(o, admin, request, "cod_discrepancy_resolved", "resolved")
         raise HTTPException(status_code=404, detail="No open COD discrepancy on this order.")
     if o.get("status") in CLOSED_ORDER_STATUSES:
         # Programme 03-C (P03-A03): a cancelled order is never newly resolved as a COD collection. What happens to cash reported
@@ -533,6 +587,7 @@ async def resolve_cod_discrepancy(order_id: str, request: Request, admin: dict =
                                                         "collection. Finance must review the cash reported on it.")
         if cur.get("payment_status") == "cod_discrepancy":
             raise HTTPException(status_code=409, detail="This order changed just now (a seller's part of it changed). Refresh and review again.")
+        await _recover_finance_audit(cur, admin, request, "cod_discrepancy_resolved", "resolved")
         raise HTTPException(status_code=409, detail="This discrepancy was just resolved.")
     _cod_fault("cod_resolve_after_claim", order_id=order_id)
     # Invoice, vendor sales (scaled to a short collection) and the commission plan through the ONE shared completion step.
@@ -566,6 +621,7 @@ async def close_cancelled_cod_hold(order_id: str, request: Request, admin: dict 
     from cod_rules import parse_cancelled_hold_close
     o = await db.orders.find_one({"id": order_id}, {"_id": 0})
     if not o or o.get("payment_status") != "cod_discrepancy" or (o.get("cod_discrepancy") or {}).get("status") != "open":
+        await _recover_finance_audit(o, admin, request, "cod_hold_closed_on_cancelled_order", ("closed_cash_received", "closed_not_collected"))
         raise HTTPException(status_code=404, detail="No open COD hold on this order.")
     if o.get("status") != "cancelled":
         raise HTTPException(status_code=409, detail="This order is not cancelled: resolve its COD hold with the usual review.")
@@ -598,6 +654,8 @@ async def close_cancelled_cod_hold(order_id: str, request: Request, admin: dict 
     _cod_fault("cod_close_cancelled_before_claim", order_id=order_id)
     claim = await db.orders.update_one(flt, {"$set": sets})
     if claim.modified_count != 1:
+        await _recover_finance_audit(await db.orders.find_one({"id": order_id}, {"_id": 0}), admin, request,
+                                     "cod_hold_closed_on_cancelled_order", ("closed_cash_received", "closed_not_collected"))
         raise HTTPException(status_code=409, detail="This COD hold was just closed or changed. Refresh and try again.")
     _cod_fault("cod_close_cancelled_after_claim", order_id=order_id)
     case = None

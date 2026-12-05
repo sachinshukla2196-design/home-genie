@@ -1,4 +1,4 @@
-# HOME GENIES — Financial state machine (as built, Batch 12)
+# HOME GENIES — Financial state machine (as built, Batch 12; updated through Programme 03-F, 2026-12-04)
 
 All amounts are integer paise. Customer money, vendor money (`vendor_ledger`) and HomeGenie commissions (`commissions`,
 `wallets`, `wallet_transactions`) are separate collections and code paths.
@@ -29,7 +29,11 @@ resolution is checked against the amount due at resolution time. A cancelled ord
 cash reported on a cancelled held order is owner decision P03C-OD-01. A vendor rejection is pinned to the payment state it read.
 **Refund reservations (Programme 03-E).** Every refund case first reserves its amount on the order (`refund_holds`, compare-and-set);
 `refunded + reservations ≤ refundable` (COD: cash collected) always. A confirmed booking turns its reservation into refunded money in
-the same update; closing or lowering a case releases / shrinks it. **COD hold on a cancelled order (approved Option C):**
+the same update; closing or lowering a case releases / shrinks it. **Before COD cash (Programme 03-F, owner-approved P03E-R06):** on a
+COD order whose cash is not yet confirmed a case is opened and tracked (`awaiting_cash`) but reserves ₹0 (hold `amount_paise` 0,
+`requested_paise` kept). `awaiting (₹0) ──cash confirmed (paid / partially_refunded / refunded)──▶ active (min(requested, room left in
+the cash collected))` and the case is lowered to that amount; never collected ⇒ stays ₹0 and cannot be initiated (03-D). Expected cash
+is never refundable money, a sale, vendor payable, commission, settlement or revenue. Non-COD orders are unchanged. **COD hold on a cancelled order (approved Option C):**
 `cancelled · cod_discrepancy` ──finance close (≠ reporter, evidence)──▶ 0: `closed_not_collected` (cash-due, nothing owed) | X:
 `paid` + X recorded + `refund_due_cancel` → one `cancel:` case for X; never a sale. **Excess cash (approved Option A):**
 `cod_discrepancy` ──`confirm_excess`──▶ `paid` with cash X, due D (sales basis), excess X−D owed back (`codexcess:` case).
@@ -63,14 +67,29 @@ append-only with unique `source_key`; `reconcile_ledger` rebuilds anything missi
 ## Settlement
 `requested (creator) ──approve (≠ creator)──▶ approved ──mark paid (≠ approver; ≤ eligible money)──▶ paid` or `rejected` /
 `failed`. One open settlement per vendor (unique partial index). Creator = payer allowed today (D-02 open).
+**Balance pin (Programme 03-F, P03E-R09):** `approved ──conditional paid claim──▶ paid` is followed by a fresh balance read; if the
+settlement no longer fits (`> min(pending, available)`) the claim is undone (`paid ──undo, same payer──▶ approved`), audited
+(`settlement_pay_refused`) and the payer is told nothing was recorded; the ledger entry is posted only after the re-check.
 
 ## Refund case
 `awaiting_review ──initiate (maker; recorded in initiators)──▶ initiated ──confirm (finance, not any initiator)──▶ confirmed ──▶ resolved`;
 `initiated ──fail──▶ failed ──retry (initiator preserved)──▶ initiated`. The admin "Refund" button is the maker step (C-4).
+**Close without refund (write-off; owner-approved P0-02, 2026-12-05):** from `awaiting_review` / `initiated` / `failed`, "resolve" only
+REQUESTS it (`financial_approvals` kind `refund_writeoff`, one waiting request per case); a different finance admin approves it and only
+then `──▶ resolved (outcome no_refund, writeoff{requested_by, approved_by, approval_id})` by compare-and-set on the case's state and
+amount; a case that moved on meanwhile is left alone (the approval fails). Closing a `confirmed` case stays one finance step
+(outcome `refunded`).
+**Re-opened obligation (owner-approved P03B-OD-02):** an obligation (G1 `cancel:`, late `late:`, G2 `vreject:` / `rto:`) that other open
+cases covered records that coverage on the order (`refund_coverage`); when a covering case reaches `resolved / no_refund`, ONE case
+`reopen:<obligation key>:<closed case id>` (the obligation's kind, `reopen{…}` details) opens in `awaiting_review` for
+min(coverage not yet re-opened, closed case amount, refundable − open cases), reserved like every case. Paid covering cases re-open
+nothing; writing off the obligation's own case re-opens nothing.
 
-## Maker-checker (wallet credit, vendor adjustment)
+## Maker-checker (wallet credit, vendor adjustment, refund write-off, duplicate payment refunded)
 `pending ──approve (finance, ≠ maker; CAS)──▶ approving ──executor (idempotent key)──▶ approved` / `failed`; `pending ──reject──▶
 rejected`. An `approving` claim older than 5 minutes can be taken over by another finance admin (never the maker) (C-18).
+A transient refusal by the executor (429 / 503 / 504) returns `approving ──▶ pending` (same checker, `last_error`, attempt count) so it
+can be approved again; the executors are keyed, so a retry never repeats money (Programme 03-F, P03-A07).
 
 ## Withdrawal
 `requested ──approve (finance; KYC verified now)──▶ approved ──mark paid (≠ approver; KYC verified now; reference)──▶ paid`, or

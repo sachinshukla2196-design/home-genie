@@ -9,13 +9,22 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { PageHeader, SectionCard } from "@/components/PageHeader";
 import { useI18n } from "@/context/I18nContext";
 import { API, apiError } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
+import { can, rolesText } from "@/lib/roles";
 
 export default function AdminSettings() {
   const { t } = useI18n();
+  const { user } = useAuth();
   const [s, setS] = useState(null);
+  const [savedWindow, setSavedWindow] = useState(null);     // D-05: the stored return window, to tell whether it is being changed
+  const [windowReason, setWindowReason] = useState("");
   const set = (k) => (e) => setS((p) => ({ ...p, [k]: e.target?.value ?? e }));
+  const loaded = (data) => { setS(data); setSavedWindow(data.return_window_days); setWindowReason(""); };
 
-  useEffect(() => { API.get("/admin/settings").then(({ data }) => setS(data)).catch(() => {}); }, []);
+  useEffect(() => { API.get("/admin/settings").then(({ data }) => loaded(data)).catch(() => {}); }, []);
+  // OWNER-APPROVED D-05: only the server's RETURN_WINDOW_ROLES may change the return window, and only with a reason.
+  const mayChangeWindow = can(user, "returnWindow");
+  const windowChanged = s != null && s.return_window_days !== "" && s.return_window_days != null && Number(s.return_window_days) !== savedWindow;
 
   // ADM-01: send exactly the fields this screen shows (the server ignores unknown keys, so the old payload silently saved
   // almost nothing). The screen then shows what the server actually stored, so a success message always means "saved".
@@ -31,10 +40,14 @@ export default function AdminSettings() {
     for (const k of INT_FIELDS) { if (s[k] !== "" && s[k] != null) { const n = Number(s[k]); if (!Number.isInteger(n)) { toast.error("Return window must be whole days"); return; } body[k] = n; } }
     for (const k of BOOL_FIELDS) if (typeof s[k] === "boolean") body[k] = s[k];
     for (const k of TEXT_FIELDS) if (s[k] != null) body[k] = String(s[k]);
+    if (windowChanged) {
+      if (windowReason.trim().length < 5) { toast.error("Give a reason for changing the return window (at least 5 characters)"); return; }
+      body.return_window_reason = windowReason.trim();
+    }
     setSaving(true);
     try {
       const { data } = await API.put("/admin/settings", body);
-      setS(data);
+      loaded(data);
       toast.success("Settings saved");
     } catch (e) { toast.error(apiError(e)); } finally { setSaving(false); }
   };
@@ -56,7 +69,11 @@ export default function AdminSettings() {
           <F label="Direct sales commission %" type="number" value={s.commission_direct_pct} onChange={set("commission_direct_pct")} testid="set-direct-pct" />
           <F label="Permanent referral commission %" type="number" value={s.commission_referral_pct} onChange={set("commission_referral_pct")} testid="set-referral-pct" />
           <F label="Team sales commission %" type="number" value={s.commission_team_pct} onChange={set("commission_team_pct")} testid="set-team-pct" />
-          <F label="Return window (days) before points release" type="number" value={s.return_window_days} onChange={set("return_window_days")} testid="set-return-window" />
+          <div>
+            <F label="Return window (days) before points release" type="number" value={s.return_window_days} onChange={set("return_window_days")} testid="set-return-window" disabled={!mayChangeWindow} />
+            {!mayChangeWindow && <p className="mt-1 text-xs text-muted2" data-testid="set-return-window-locked">Only {rolesText("returnWindow")} can change the return window.</p>}
+            {mayChangeWindow && windowChanged && <div className="mt-2"><F label="Reason for changing the return window" value={windowReason} onChange={(e) => setWindowReason(e.target.value)} testid="set-return-window-reason" /></div>}
+          </div>
           <F label="Point value (Rs per point)" type="number" value={s.point_value} onChange={set("point_value")} testid="set-point-value" />
           <F label="GST %" type="number" value={s.gst_percent} onChange={set("gst_percent")} testid="set-gst" />
         </div>
@@ -89,6 +106,6 @@ export default function AdminSettings() {
   );
 }
 
-function F({ label, type = "text", value, onChange, testid }) {
-  return <div><Label className="text-sm text-ink">{label}</Label><Input type={type} value={value ?? ""} onChange={onChange} className="mt-1.5" data-testid={testid} /></div>;
+function F({ label, type = "text", value, onChange, testid, disabled = false }) {
+  return <div><Label className="text-sm text-ink">{label}</Label><Input type={type} value={value ?? ""} onChange={onChange} disabled={disabled} className="mt-1.5" data-testid={testid} /></div>;
 }

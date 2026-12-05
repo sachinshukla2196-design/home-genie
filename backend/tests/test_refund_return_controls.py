@@ -439,7 +439,14 @@ def test_d3_only_finance_can_refund_confirm_or_close_a_refund(c, who, ok):
     r3 = _act(c, who, case2["id"], "resolve", note="Customer withdrew the complaint")
     if ok:
         assert (r1.status_code, r2.status_code, r3.status_code) == (200, 200, 200)
-        assert r3.json()["outcome"] == "no_refund"
+        # owner-approved P0-02: closing without a refund is only REQUESTED by this finance admin; a different one applies it
+        assert r3.json()["status"] == "pending_approval"
+        assert _run(c, lambda: db.refund_cases.find_one({"id": case2["id"]}))["status"] == "awaiting_review"
+        checker = "fin2" if who != "fin2" else "fin"
+        aid = r3.json()["approval"]["id"]
+        assert c.post(f"/api/admin/finance/approvals/{aid}/approve", headers=_hdr(S[who]["id"]), json={"note": ""}).status_code == 403
+        assert c.post(f"/api/admin/finance/approvals/{aid}/approve", headers=_hdr(S[checker]["id"]), json={"note": ""}).status_code == 200
+        assert _run(c, lambda: db.refund_cases.find_one({"id": case2["id"]}))["outcome"] == "no_refund"
     else:
         assert (r1.status_code, r2.status_code, r3.status_code) == (403, 403, 403)
         assert _snapshot(c, o["id"]) == before

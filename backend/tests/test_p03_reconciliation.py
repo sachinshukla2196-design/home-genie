@@ -102,13 +102,9 @@ def _report(c, domain=None):
 
 
 def _fingerprint(c):
-    async def go():
-        out = {}
-        for name in sorted(await db.list_collection_names()):
-            docs = await db[name].find({}).to_list(None)
-            out[name] = sorted(json.dumps(d, default=str, sort_keys=True) for d in docs)
-        return out
-    return _run(c, go)
+    """Whole database, minus documents MongoDB's TTL monitor may delete meanwhile (P03E-FLAKY-02: tests/fingerprint_util.py)."""
+    from fingerprint_util import db_fingerprint
+    return c.portal.call(lambda: db_fingerprint(db))
 
 
 # ================================================================ clean system

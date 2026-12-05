@@ -576,12 +576,9 @@ def test_maintenance_runs_late_payment_repair_before_completion(c, monkeypatch):
 
 # ======================================================================== reconciliation: liabilities domain
 def _fingerprint(c):
-    async def go():
-        out = {}
-        for name in sorted(await db.list_collection_names()):
-            out[name] = sorted(json.dumps(d, default=str, sort_keys=True) for d in await db[name].find({}).to_list(None))
-        return out
-    return _run(c, go)
+    """Whole database, minus documents MongoDB's TTL monitor may delete meanwhile (P03E-FLAKY-02: tests/fingerprint_util.py)."""
+    from fingerprint_util import db_fingerprint
+    return c.portal.call(lambda: db_fingerprint(db))
 
 
 def _liab(c):
@@ -595,8 +592,14 @@ def test_recon_clean_state_has_no_false_positive_and_is_read_only(c):
     before = _fingerprint(c)
     _run(c, lambda: reconciliation.run())
     r = c.get("/api/admin/finance/reconciliation", params={"domain": "liabilities"}, headers=_hdr("fin"))
-    assert r.status_code == 200 and r.json()["domains"]["liabilities"]["status"] == "ok"
-    assert _fingerprint(c) == before
+    # P03E-FLAKY-02 (Programme 03-F): same assertions; the messages now carry the evidence if this ever fails again
+    assert r.status_code == 200 and r.json()["domains"]["liabilities"]["status"] == "ok", \
+        (r.status_code, {k: v for k, v in r.json().get("domains", {}).get("liabilities", {}).items() if k in ("status", "error", "issues")}
+         if r.status_code == 200 else r.text)
+    after = _fingerprint(c)
+    assert after == before, {k: {"added": sorted(set(after.get(k, [])) - set(before.get(k, [])))[:3],
+                                 "removed": sorted(set(before.get(k, [])) - set(after.get(k, [])))[:3]}
+                             for k in set(before) | set(after) if before.get(k) != after.get(k)}
 
 
 def _injected(c, mutate, undo, check, reason):

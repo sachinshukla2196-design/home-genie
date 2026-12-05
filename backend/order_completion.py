@@ -93,6 +93,10 @@ async def complete_paid_order(order_or_id, request=None, source: str = "", notif
         return {"outcome": "would_complete", "has_plan": plan is not None}
     from money_guard import ensure as _money_guard    # B-004: nothing is written unless the duplicate protections exist;
     await _money_guard("ledger", "wallet")            # the marker stays, so the sweep finishes it once they do
+    if order.get("refund_holds"):
+        # Programme 03-F (P03E-R06): refund cases opened before the money was in reserve it now, up to the cash actually collected
+        from returns_routes import sync_refund_holds
+        await sync_refund_holds(oid)
     invoice = await _ensure_invoice(order)
     order = await db.orders.find_one({"id": oid}, {"_id": 0})
     from ledger import post_order_collected

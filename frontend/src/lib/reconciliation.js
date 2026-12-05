@@ -86,6 +86,7 @@ export const CHECK_LABELS = {
   ledger_entry_missing: "Ledger entry missing", open_rule_issues: "Open-settlement rule issues",
   vendors_checked: "Vendors checked", vendors_overpaid: "Vendors overpaid",
   obligations_without_case: "Obligations without a case", unrecorded_cancelled_money: "Unrecorded cancelled money", cases_failed: "Refund cases failed",
+  obligations_to_reopen: "Refunds owed again, not re-opened yet",
   completion_due: "Completion due", completion_blocked_for_finance: "Completion blocked for finance", plan_missing: "Commission plan missing",
   sale_entry_missing: "Sale entry missing", plans_unfunded_for_review: "Plans unfunded (review)",
   stock_negative: "Negative stock", journal_stuck: "Stock journal stuck",

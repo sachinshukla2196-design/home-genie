@@ -11,6 +11,7 @@ export const ROLE_SETS = {
   contentEditor: ["super_admin", "admin"],                  // core.require_vendor_admin (merchandising, catalogue decisions, admin product drafts)
   vendorApplications: ["super_admin", "admin", "support_admin"], // vendor_applications.VIEW_ROLES
   superAdmin: ["super_admin"],                              // admin_team.require_super_admin
+  returnWindow: ["super_admin"],                            // core.RETURN_WINDOW_ROLES (owner-approved D-05)
 };
 
 export const ROLE_LABELS = { super_admin: "super admin", admin: "admin", accounts_admin: "accounts admin", support_admin: "support admin" };

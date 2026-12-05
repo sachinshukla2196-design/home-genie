@@ -314,3 +314,23 @@ Detail: `HOME_GENIES_PROGRAMME_03E_REPORT.md`. Committed in `a3c6ded` (2026-11-2
 | Excess COD cash (P03C-OD-02) | **Resolved — owner-approved Option A**: verified cash recorded; sales on the amount due only; excess owed back as its own case; no commission / vendor effect |
 | E5 programme audit: vendor shares on excess refunds, sales on cancelled orders (High, new code) | **Resolved** before completion |
 | Programme 03 completion | **Not complete** — see the 03-E report §5 / §8 |
+
+## Programme 03-F resolution (2026-12-04) — financial integrity close-out
+Detail: `HOME_GENIES_PROGRAMME_03F_REPORT.md`. **Uncommitted** (local, on `programme-03-payments-finance` over `e105623`); not deployed,
+not production-verified.
+
+| Finding | Status |
+|---|---|
+| Refund cases opened before COD cash reserved against the order total (P03E-R06) | **Resolved — owner-approved** ("Approved: wait for actual COD cash collection before reserving refund money."): ₹0 reserved until the cash is confirmed, then at most the collected room; COD only; reservation pinned to the payment state it read |
+| Slow case opener could lose its reservation (P03E-R07) | **Resolved** — re-reserved after insert (not counting itself), case lowered only if less is available |
+| Settlement paid without pinning the balance at the write (P03E-R09) | **Resolved** — payment lease while `approved`, balance re-checked under it, then the conditional `paid` write; reconciliation checks both directions between settlements and their ledger payments |
+| Approval retry after partial execution (P03-A07) | **Resolved** — transient refusals retryable; partly applied credits finished once by the retry; never rejected once started |
+| Manual payment on an expired order / no post-check (P03-A09) | **Resolved** — automatic pick excludes cancelled orders (the order-specific UPI path still records late money); post-check incl. late payment |
+| `returned_to_origin` missing from the ledger not-supplied set (P03-A10) | **Already resolved in 03-D** (verified) |
+| COD resolution audit record lost on a crash (P03F-R07) | **Resolved** — recovered once on the reviewer's retry (duplicate possible on a concurrent retry: P03F-A7b, Low) |
+| Uncovered money after a covering case closes without refund (P03F-R05) | **Visible** in reconciliation (Critical); automatic re-opening = owner decision P03B-OD-02 |
+| Single-person refund write-off (P03E-R08) | **Open** — owner decision P0-02 |
+| Return-window authority (P03-A05, Medium) | **Open** — owner decision D-05 |
+| Flaky read-only checks (P03E-FLAKY-02) | **Root-caused and fixed** — MongoDB's TTL monitor deleting already-expired test submission claims inside the comparison window; shared fingerprint leaves out only what MongoDB may expire |
+| Programme 03 completion | **Not complete** — owner decisions D-05 (or acceptance of P03-A05), P0-02, P03B-OD-02 |
+
