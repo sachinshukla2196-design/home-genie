@@ -1,6 +1,6 @@
 import {
-  ISSUE_LIMIT, canViewReconciliation, checkLabel, domainLabel, filterIssues, flattenIssues, formatPaise, humanize, optionCounts,
-  paginate, reasonLabel, remediationText, severityRank, splitIds, summarizeDomains,
+  ISSUE_LIMIT, canViewReconciliation, checkLabel, domainLabel, fieldLabel, filterIssues, flattenIssues, formatPaise, humanize, isPaiseField,
+  optionCounts, paginate, reasonLabel, remediationText, severityRank, splitIds, summarizeDomains,
 } from "@/lib/reconciliation";
 
 // Task E4: pure helpers of the read-only finance reconciliation screen.
@@ -59,6 +59,31 @@ describe("labels with a readable fallback", () => {
     expect(reasonLabel("toString")).toBe("ToString");                // no prototype keys leak in as labels
     expect(remediationText("brand_new_remediation")).toBe("Brand new remediation.");
     expect(remediationText(undefined)).toMatch(/No remediation category/);
+  });
+});
+
+describe("P03DC-OD-01 refund reductions (partial write-offs)", () => {
+  test("the new checks, reasons, remediations and fields read as words", () => {
+    expect(checkLabel("reductions_without_approval")).toBe("Refunds lowered without a second approval");
+    expect(checkLabel("partial_writeoff_cases")).toBe("Refunds partly written off");
+    expect(checkLabel("reduction_requests_pending")).toBe("Refund reductions awaiting approval");
+    expect(reasonLabel("refund_partially_written_off")).toMatch(/partial write-off/);
+    expect(reasonLabel("refund_reduced_without_approval")).toMatch(/without a second approval/);
+    expect(remediationText("none_approved_partial_writeoff")).toMatch(/No action/);
+    expect(remediationText("finance_review_reduction")).toMatch(/Finance to review/);
+    expect(fieldLabel("original_amount_paise")).toBe("Original amount");
+  });
+  test("the written-off total is a money check, shown in rupees from integer paise", () => {
+    expect(isPaiseField("partial_writeoff_paise")).toBe(true);
+    expect(formatPaise(115500)).toBe("₹1,155.00");
+    expect(isPaiseField("partial_writeoff_cases")).toBe(false);
+  });
+  test("only the unapproved reduction is an attention check", () => {
+    const d = summarizeDomains({ domains: { refunds: { status: "ok", attention_checks: ["reductions_without_approval"],
+      checks: { reductions_without_approval: 0, partial_writeoff_cases: 2, partial_writeoff_paise: 115500 }, issues: [] } } })[0];
+    expect(d.checks.find((c) => c.name === "partial_writeoff_cases").attention).toBe(false);
+    expect(d.checks.find((c) => c.name === "reductions_without_approval").attention).toBe(true);
+    expect(d.flaggedCount).toBe(0);
   });
 });
 

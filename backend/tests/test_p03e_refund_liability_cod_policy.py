@@ -316,8 +316,15 @@ def test_e1_closing_or_lowering_a_case_releases_its_reservation(c):
     o = _paid(c)
     total = _get(c, o["id"])["total_paise"]
     a, _ = _open(c, o, total, f"low:{o['id']}")
-    assert _case_action(c, a["id"], "fin", "initiate", method="bank_transfer", amount=(total - 30000) / 100).status_code == 200
+    # owner-approved P03DC-OD-01: lowering is requested (reservation unchanged) and applies only when another finance admin approves
+    assert _case_action(c, a["id"], "fin", "initiate", method="bank_transfer", amount=(total - 30000) / 100).status_code == 400   # no reason
+    req = _case_action(c, a["id"], "fin", "initiate", method="bank_transfer", amount=(total - 30000) / 100,
+                       note="Part of the order was kept by the customer")
+    assert req.status_code == 200 and req.json()["status"] == "pending_approval"
+    assert _holds(c, o["id"])[0]["amount_paise"] == total                      # not lowered yet → full reservation kept
+    assert c.post(f"/api/admin/finance/approvals/{req.json()['approval']['id']}/approve", headers=_hdr("sup"), json={"note": ""}).status_code == 200
     assert _holds(c, o["id"])[0]["amount_paise"] == total - 30000              # lowered case → smaller reservation
+    assert _case_action(c, a["id"], "fin", "initiate", method="bank_transfer").status_code == 200
     assert _writeoff(c, a["id"]).status_code == 200                              # P0-02: requested, then approved by another
     assert _holds(c, o["id"]) == []                                              # closed without refund → released
     b, _ = _open(c, o, total, f"again:{o['id']}")

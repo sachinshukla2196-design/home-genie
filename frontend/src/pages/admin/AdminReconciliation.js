@@ -217,7 +217,7 @@ function DomainCard({ d, onDomain, active }) {
           <ul className="mt-1.5 space-y-1">
             {d.checks.map((c) => <li key={c.name} className="flex justify-between gap-2">
               <span className="min-w-0 break-words text-muted2">{checkLabel(c.name)}{c.attention ? "" : " (info)"}</span>
-              <span className={`tabular-nums ${c.flagged ? "font-semibold text-ink" : "text-muted2"}`}>{typeof c.count === "object" ? JSON.stringify(c.count) : String(c.count)}</span></li>)}
+              <span className={`tabular-nums ${c.flagged ? "font-semibold text-ink" : "text-muted2"}`}>{typeof c.count === "object" ? JSON.stringify(c.count) : isPaiseField(c.name) ? (formatPaise(c.count) ?? String(c.count)) : String(c.count)}</span></li>)}
           </ul>
         </details>
       )}

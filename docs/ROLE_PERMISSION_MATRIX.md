@@ -73,7 +73,7 @@ members) and `tests/test_vendor_staff.py`.
 | accounts_admin | yes (finance) | payment confirmation, refunds (confirm), approvals (checker), settlements, withdrawals |
 | support_admin | no | read + support; cannot reset credentials (S-10), cannot block / delete vendor accounts (C-17) |
 
-Two-person rules: wallet credits and vendor adjustments (maker ≠ checker); refunds (initiator(s) ≠ confirmer); settlements
+Two-person rules (2026-12-07): lowering a refund amount is requested by super_admin / accounts_admin (reason required) and applied only after a different finance admin approves it (P03DC-OD-01 (e)). Two-person rules: wallet credits and vendor adjustments (maker ≠ checker); refunds (initiator(s) ≠ confirmer); settlements
 (creator ≠ approver, approver ≠ payer; creator = payer is open decision D-02); withdrawals (approver ≠ payer); KYC (editor ≠
 verifier); products an admin prepares for a vendor (preparer ≠ approver).
 

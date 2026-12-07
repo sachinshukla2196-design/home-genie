@@ -33,11 +33,12 @@ logger = logging.getLogger("homegenies")
 LIMIT = 100              # ids listed per issue type (counts are always complete)
 
 
-def _domain(checks: dict, issues: list, attention: tuple) -> dict:
-    """`attention` names the checks whose non-zero value means something needs a person (the others are informational)."""
+def _domain(checks: dict, issues: list, attention: tuple, info: list = ()) -> dict:
+    """`attention` names the checks whose non-zero value means something needs a person (the others are informational).
+    `info` rows (P03DC-OD-01: approved partial write-offs) are listed after the issues but never make the domain need attention."""
     bad = any(checks.get(k) for k in attention)
     return {"status": "attention" if bad or issues else "ok", "checks": checks, "attention_checks": list(attention),
-            "issues": issues[:LIMIT]}
+            "issues": (list(issues) + list(info))[:LIMIT]}
 
 
 async def payments() -> dict:
@@ -157,11 +158,35 @@ async def refunds() -> dict:
             unmarked.append({"order": o.get("order_number") or o["id"], "issue": "cancelled_with_money_in_and_no_refund_record"})
     states = {s: await db.refund_cases.count_documents({"status": s})
               for s in ("awaiting_review", "initiated", "confirmed", "failed", "resolved")}
+    # OWNER-APPROVED P03DC-OD-01: the part of a case that was lowered (original - current amount) is a PARTIAL WRITE-OFF. Every
+    # such case is listed (informational when each reduction was approved by a second finance administrator; needs attention
+    # when it was lowered without that approval - e.g. before the policy).
+    partial, unapproved, written_off = [], [], 0
+    async for cs in db.refund_cases.find({"original_amount_paise": {"$exists": True}},
+                                         {"_id": 0, "id": 1, "number": 1, "order_id": 1, "order_number": 1, "status": 1,
+                                          "amount_paise": 1, "original_amount_paise": 1, "amount_changes": 1}):
+        reduced = int(cs.get("original_amount_paise") or 0) - int(cs.get("amount_paise") or 0)
+        if reduced <= 0:
+            continue
+        written_off += reduced
+        changes = cs.get("amount_changes") or []
+        approved = bool(changes) and all(ch.get("approval_id") and ch.get("approved_by") for ch in changes)
+        row = {"severity": "low" if approved else "medium",
+               "reason": "refund_partially_written_off" if approved else "refund_reduced_without_approval",
+               "order_id": cs.get("order_id"), "order_number": cs.get("order_number"), "liability_id": cs.get("number") or cs["id"],
+               "amount_paise": reduced, "original_amount_paise": int(cs["original_amount_paise"]),
+               "current_amount_paise": int(cs["amount_paise"]), "currency": "INR", "detected_state": cs.get("status"),
+               "approval_ids": ",".join(ch["approval_id"] for ch in changes if ch.get("approval_id")), "detected_at": now_iso(),
+               "remediation": "none_approved_partial_writeoff" if approved else "finance_review_reduction"}
+        (partial if approved else unapproved).append(row)
+    pending_reductions = await db.financial_approvals.count_documents({"kind": "refund_reduction", "status": {"$in": ["pending", "approving"]}})
     return _domain({"obligations_without_case": missing, "unrecorded_cancelled_money": len(unmarked), "cases_failed": states["failed"],
                     "refund_holds_out_of_sync": holds_out_of_sync, "obligations_to_reopen": to_reopen,
-                    **{f"cases_{k}": v for k, v in states.items() if k != "failed"}}, unmarked,
+                    "reductions_without_approval": len(unapproved), "partial_writeoff_cases": len(partial) + len(unapproved),
+                    "partial_writeoff_paise": written_off, "reduction_requests_pending": pending_reductions,
+                    **{f"cases_{k}": v for k, v in states.items() if k != "failed"}}, unmarked + unapproved,
                    ("obligations_without_case", "unrecorded_cancelled_money", "cases_failed", "refund_holds_out_of_sync",
-                    "obligations_to_reopen"))
+                    "obligations_to_reopen", "reductions_without_approval"), info=partial)
 
 
 async def commissions() -> dict:

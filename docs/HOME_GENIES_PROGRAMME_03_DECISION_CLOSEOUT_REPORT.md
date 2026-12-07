@@ -53,6 +53,7 @@ or remove a financial obligation; the initiator never approves their own action.
 - Lowering is an obligation reduction, so it is now recorded on the case (`original_amount_paise`, never overwritten, plus `amount_changes`), audited with both amounts, and shown in Operations → Refunds ("lowered from ₹…").
 - Only a finance admin who is not an initiator can confirm the lowered refund (existing rule).
 - Who may lower is not changed. That is decision P03DC-OD-01 (e).
+- **Later update (2026-12-07):** P03DC-OD-01 (e) was approved and implemented (uncommitted): lowering is now requested by a finance admin with a reason and applied only after a different finance admin approves it. See `HOME_GENIES_P03DC_OD01_REFUND_REDUCTION_REPORT.md`.
 
 **Inventory of money actions**
 

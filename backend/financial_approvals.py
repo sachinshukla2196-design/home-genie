@@ -26,6 +26,8 @@ FINANCE_ROLES = ("super_admin", "accounts_admin")
 KINDS = {"wallet_credit": "Manual wallet credit", "vendor_adjustment": "Vendor ledger adjustment",
          # OWNER-APPROVED P0-02 (Programme 03 closeout): actions that reduce or remove a financial obligation need a second person
          "refund_writeoff": "Close refund case without refund (write-off)",
+         # OWNER-APPROVED P03DC-OD-01: lowering what a customer is owed is a partial write-off and needs a second person too
+         "refund_reduction": "Lower a refund amount (partial write-off)",
          "duplicate_refund": "Duplicate payment marked refunded"}
 
 
@@ -74,7 +76,9 @@ async def submit_for_target(kind: str, target: str, payload: dict, maker: dict, 
     if waiting:
         return {"status": "pending_approval", "approval": _public(waiting), "already": True,
                 "message": "This is already waiting for a different finance administrator to approve it."}
-    n = await db.financial_approvals.count_documents({"kind": kind, "target": target})
+    # P03DC-OD-01 review: numbered from the CLOSED requests only, so two requests racing past the check above get the SAME key and
+    # the unique _id admits one (numbering from all requests let a racer that counted after the other's insert open a second one)
+    n = await db.financial_approvals.count_documents({"kind": kind, "target": target, "status": {"$nin": ["pending", "approving"]}})
     out = await submit(kind, f"{target}:{n}", payload, maker, reason, request, summary, target=target)
     if out.get("already") and out["status"] in ("pending", "approving"):
         out = {**out, "status": "pending_approval",
@@ -87,6 +91,9 @@ async def _execute(a: dict, checker: dict, request: Optional[Request]) -> dict:
     if a["kind"] == "refund_writeoff":
         from returns_routes import execute_writeoff
         return await execute_writeoff(a, checker, request)
+    if a["kind"] == "refund_reduction":
+        from returns_routes import execute_reduction
+        return await execute_reduction(a, checker, request)
     if a["kind"] == "duplicate_refund":
         from shop_routes import execute_duplicate_refund
         return await execute_duplicate_refund(a, checker, request)
@@ -108,6 +115,8 @@ async def _effect_started(a: dict) -> bool:
     p = a.get("payload") or {}
     if a["kind"] == "refund_writeoff":
         return bool(await db.refund_cases.find_one({"id": p.get("case_id"), "writeoff.approval_id": a["id"]}, {"_id": 1}))
+    if a["kind"] == "refund_reduction":
+        return bool(await db.refund_cases.find_one({"id": p.get("case_id"), "amount_changes.approval_id": a["id"]}, {"_id": 1}))
     if a["kind"] == "duplicate_refund":
         return bool(await db.orders.find_one({"id": p.get("order_id"), "duplicate_payments": {"$elemMatch": {
             "session_id": p.get("session_id"), "approval_id": a["id"]}}}, {"_id": 1}))

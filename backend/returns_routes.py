@@ -329,18 +329,19 @@ async def initiate_case_as(case: dict, admin: dict, amount_paise: int, note: str
     """Move an `awaiting_review` case to `initiated` on behalf of `admin` (the maker). A different finance admin confirms it.
     Used by the admin "Refund" action (Batch 12, audit C-4) so that action follows the same two-person rule."""
     now = now_iso()
-    stored = await db.refund_cases.find_one({"id": case["id"]}, {"_id": 0, "amount_paise": 1, "original_amount_paise": 1}) or {}
+    stored = await db.refund_cases.find_one({"id": case["id"]}, {"_id": 0, "amount_paise": 1}) or {}
     was = int(stored.get("amount_paise") or amount_paise)
-    lower = {"original_amount_paise": stored.get("original_amount_paise") or was} if amount_paise < was else {}
-    push = {"events": {"status": "initiated", "at": now, "by": admin["id"], "note": note or proposed_reference}}
-    if lower:       # P0-02: a reduction is kept and shown (see refund_case_action)
-        push["amount_changes"] = {"from": was, "to": amount_paise, "by": admin["id"], "at": now, "note": note}
+    if amount_paise != was:
+        # OWNER-APPROVED P03DC-OD-01: a refund is only ever started at the amount the case owes. Lowering it is a reduction
+        # request (`request_reduction`) that a different finance administrator must approve first.
+        raise HTTPException(status_code=409, detail="The refund amount changed. Refresh and try again; a lower amount needs an "
+                                                    "approved reduction.")
     res = await db.refund_cases.update_one(
         {"id": case["id"], "status": "awaiting_review", "amount_paise": was},
-        {"$set": {"status": "initiated", "amount_paise": amount_paise, "method": "manual", "initiated_by": admin["id"],
-                  "proposed_reference": proposed_reference, "updated_at": now, **lower},
+        {"$set": {"status": "initiated", "method": "manual", "initiated_by": admin["id"],
+                  "proposed_reference": proposed_reference, "updated_at": now},
          "$addToSet": {"initiators": admin["id"]},
-         "$push": push})
+         "$push": {"events": {"status": "initiated", "at": now, "by": admin["id"], "note": note or proposed_reference}}})
     if res.modified_count != 1:
         fresh = await db.refund_cases.find_one({"id": case["id"]}, {"_id": 0})
         if not fresh or fresh.get("status") != "initiated":
@@ -773,6 +774,128 @@ async def execute_writeoff(a: dict, checker: dict, request: Optional[Request]) -
             "message": "Case closed without refund." + (" A refund it covered is owed again (new case opened)." if reopened else "")}
 
 
+# ---------------------------------------------------------------- OWNER-APPROVED P03DC-OD-01: a reduction needs two people
+REDUCTION_ROLES = ("super_admin", "accounts_admin")      # the finance roles; support / plain admin may only start at the full amount
+REDUCIBLE_STATES = ("awaiting_review", "failed")          # never while a refund is in flight (initiated) or after it was paid
+REDUCTION_REASON_MIN = 10
+
+
+def rupees_text(paise: int) -> str:
+    """Integer paise -> "₹1,234.56" with integer arithmetic only."""
+    p = int(paise or 0)
+    return f"{'-' if p < 0 else ''}₹{abs(p) // 100:,}.{abs(p) % 100:02d}"
+
+
+def reduction_reason(text: str) -> str:
+    """A meaningful reason: at least 10 characters including two real words of 3+ letters (not "x" * 10, ".........." or
+    "a b c d e f")."""
+    r = " ".join((text or "").split())
+    words = [w for w in r.split(" ") if sum(ch.isalpha() for ch in w) >= 3]
+    if len(r) < REDUCTION_REASON_MIN or len(words) < 2:
+        raise HTTPException(status_code=400, detail="Give a clear reason for lowering this refund (at least 10 characters, in words).")
+    return r
+
+
+async def request_reduction(case: dict, admin: dict, proposed_paise: int, reason: str, request: Optional[Request]) -> dict:
+    """The MAKER step of a refund reduction, shared by every backend path that can ask for a lower amount (the refund-case
+    action and the admin order-refund action). Only a finance administrator may ask; a reason is required. Nothing changes on
+    the case or its reservation: a request is recorded, bound to the case exactly as read (status, amount, last update), and a
+    DIFFERENT finance administrator approves it in Operations, Approvals (`execute_reduction`)."""
+    from financial_approvals import submit_for_target
+    if admin.get("role") not in REDUCTION_ROLES:
+        raise HTTPException(status_code=403, detail="Only a finance administrator can lower a refund amount. Start the refund at the "
+                                                    "full amount, or ask finance to request a reduction.")
+    why = reduction_reason(reason)
+    case = await db.refund_cases.find_one({"id": case["id"]}, {"_id": 0}) or case      # bind to the stored case, not a caller's copy
+    if case["status"] not in REDUCIBLE_STATES:
+        raise HTTPException(status_code=409, detail=f"A refund can only be lowered while it is awaiting review or failed (this one is "
+                                                    f"'{case['status']}').")
+    current = int(case["amount_paise"])
+    proposed = int(proposed_paise)
+    if proposed <= 0 or proposed >= current:
+        raise HTTPException(status_code=400, detail=f"The reduced amount must be between ₹0.01 and less than {rupees_text(current)}. "
+                                                    "To close a case without any refund, use Close without refund.")
+    waiting = await db.financial_approvals.find_one({"kind": "refund_reduction", "target": case["id"],
+                                                     "status": {"$in": ["pending", "approving"]}}, {"_id": 0})
+    if waiting and int((waiting.get("payload") or {}).get("proposed_amount_paise", -1)) != proposed:
+        raise HTTPException(status_code=409, detail=f"A reduction of this refund to "
+                                                    f"{rupees_text(waiting['payload']['proposed_amount_paise'])} is already waiting "
+                                                    "for approval. Approve or reject it first.")
+    if await db.financial_approvals.find_one({"kind": "refund_writeoff", "target": case["id"], "status": {"$in": ["pending", "approving"]}},
+                                             {"_id": 1}):
+        raise HTTPException(status_code=409, detail="Closing this case without a refund is waiting for approval. Approve or reject "
+                                                    "that first.")
+    original = int(case.get("original_amount_paise") or current)
+    payload = {"case_id": case["id"], "order_id": case["order_id"], "status": case["status"], "amount_paise": current,
+               "updated_at": case.get("updated_at"), "proposed_amount_paise": proposed, "original_amount_paise": original}
+    summary = {"case": case.get("number"), "order": case.get("order_number") or case["order_id"], "kind": case.get("kind"),
+               "case_status": case["status"], "owed_now": paise_to_float(current), "lower_to": paise_to_float(proposed),
+               "reduced_by": paise_to_float(current - proposed),
+               "current_amount_paise": current, "proposed_amount_paise": proposed,
+               **({"original_amount": paise_to_float(original), "original_amount_paise": original} if original > current else {})}
+    out = await submit_for_target("refund_reduction", case["id"], payload, admin, why, request, summary)
+    if not out.get("already"):
+        await log_audit(admin, "refund_case_reduction_requested", "refund_case", case["id"],
+                        old_value={"status": case["status"], "amount_paise": current},
+                        new_value={"approval_id": out["approval"]["id"], "proposed_amount_paise": proposed, "original_amount_paise": original,
+                                   "reason": why}, request=request)
+    msg = ("Reduction requested. A different finance administrator must approve it; until then the refund stays at "
+           f"{rupees_text(current)} and nothing was started.")
+    return {**out, "case_id": case["id"], "message": out.get("message") if out.get("already") else msg}
+
+
+async def execute_reduction(a: dict, checker: dict, request: Optional[Request]) -> dict:
+    """The approved reduction (the approval framework has already refused the maker as checker). The case is lowered only if it
+    is still exactly as reviewed (status, amount, last update) - otherwise the approval is refused and nothing changes. The case
+    update and its history entry are one single-document write, keyed on the approval id (an interrupted approval finished again
+    applies once); the reservation then shrinks to the new amount (`sync_refund_holds`, repeated by the sweep after a crash, so
+    it is never smaller than the case)."""
+    p = a["payload"]
+    cid = p["case_id"]
+    case = await db.refund_cases.find_one({"id": cid}, {"_id": 0})
+    if not case:
+        raise HTTPException(status_code=404, detail="Refund case not found.")
+    done = next((ch for ch in case.get("amount_changes") or [] if ch.get("approval_id") == a["id"]), None)
+    applied = False
+    if not done:
+        if (case["status"] != p["status"] or int(case["amount_paise"]) != int(p["amount_paise"])
+                or case.get("updated_at") != p.get("updated_at") or case["status"] not in REDUCIBLE_STATES):
+            raise HTTPException(status_code=409, detail=f"Refund case {case.get('number')} changed after the reduction was requested "
+                                                        f"(now '{case['status']}', {rupees_text(case['amount_paise'])}), so it was not "
+                                                        "lowered. Nothing was changed; request it again if still right.")
+        now = now_iso()
+        done = {"from": int(p["amount_paise"]), "to": int(p["proposed_amount_paise"]), "by": a["maker_id"], "requested_by": a["maker_id"],
+                "approved_by": checker["id"], "reason": a.get("reason"), "requested_at": a.get("created_at"), "approved_at": now,
+                "approval_id": a["id"], "case_status": case["status"]}
+        original = int(case.get("original_amount_paise") or p["amount_paise"])
+        r = await db.refund_cases.update_one(
+            {"id": cid, "status": p["status"], "amount_paise": p["amount_paise"], "updated_at": p.get("updated_at"),
+             "amount_changes.approval_id": {"$ne": a["id"]}},
+            {"$set": {"amount_paise": int(p["proposed_amount_paise"]), "original_amount_paise": original, "updated_at": now},
+             "$push": {"amount_changes": done}})
+        if r.modified_count != 1:
+            fresh = await db.refund_cases.find_one({"id": cid}, {"_id": 0}) or {}
+            done = next((ch for ch in fresh.get("amount_changes") or [] if ch.get("approval_id") == a["id"]), None)
+            if not done:
+                raise HTTPException(status_code=409, detail=f"Refund case {case.get('number')} changed while the reduction was being "
+                                                            "approved, so it was not lowered. Nothing was changed.")
+        else:
+            applied = True
+    _fault("reduction_after_case", case_id=cid)
+    await sync_refund_holds(case["order_id"])     # the reservation follows the approved amount (never before the approval)
+    if applied or not await db.audit_logs.find_one({"entity_id": cid, "action": "refund_case_reduce", "new_value.approval_id": a["id"]},
+                                                   {"_id": 1}):
+        await log_audit(checker, "refund_case_reduce", "refund_case", cid,
+                        old_value={"status": done["case_status"], "amount_paise": done["from"]},
+                        new_value={"amount_paise": done["to"], "original_amount_paise": int(p.get("original_amount_paise") or done["from"]),
+                                   "reduced_by_paise": done["from"] - done["to"], "reason": done["reason"],
+                                   "requested_by": done["requested_by"], "requested_at": done["requested_at"],
+                                   "approved_by": done["approved_by"], "approved_at": done["approved_at"], "approval_id": a["id"],
+                                   **({} if applied else {"recovered": True})}, request=request)
+    return {"case_id": cid, "outcome": "reduced",
+            "message": f"Refund lowered from {rupees_text(done['from'])} to {rupees_text(done['to'])}. It can now be started at the new amount."}
+
+
 @router.get("/admin/refund-cases")
 async def list_refund_cases(state: Optional[str] = None, page: int = 1, page_size: int = 25, admin: dict = Depends(require_admin)):
     page, page_size = clamp_page(page, page_size)
@@ -784,16 +907,28 @@ async def list_refund_cases(state: Optional[str] = None, page: int = 1, page_siz
     total = await db.refund_cases.count_documents(q)
     rows = await db.refund_cases.find(q, {"_id": 0}).sort("created_at", 1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     counts = {s: await db.refund_cases.count_documents({"status": s}) for s in ("awaiting_review", "initiated", "confirmed", "failed", "resolved")}
-    return {"items": [_view(r) for r in rows], "counts": counts, **page_meta(total, page, page_size)}
+    # P03DC-OD-01: a reduction waiting for approval is shown on its case (the case itself still owes the full amount)
+    waiting = {a["target"]: a async for a in db.financial_approvals.find(
+        {"kind": "refund_reduction", "status": {"$in": ["pending", "approving"]}, "target": {"$in": [r["id"] for r in rows]}},
+        {"_id": 0, "id": 1, "target": 1, "payload.proposed_amount_paise": 1, "maker_id": 1, "created_at": 1})}
+    items = []
+    for r in rows:
+        v = _view(r)
+        if r["id"] in waiting:
+            w = waiting[r["id"]]
+            v["pending_reduction"] = {"approval_id": w["id"], "proposed_amount_paise": w["payload"]["proposed_amount_paise"],
+                                      "requested_by": w.get("maker_id"), "requested_at": w.get("created_at")}
+        items.append(v)
+    return {"items": items, "counts": counts, **page_meta(total, page, page_size)}
 
 
 class RefundAction(BaseModel):
-    action: str                         # initiate | confirm | fail | retry | resolve
+    action: str                         # initiate | confirm | fail | retry | resolve | reduce
     method: str = Field(default="", max_length=40)
     reference: str = Field(default="", max_length=120)
     confirmation_type: str = ""         # provider | manual_reconciliation
     note: str = Field(default="", max_length=300)
-    amount: Optional[float] = None      # rupees; may lower (never raise) the case amount when initiating
+    amount: Optional[float] = None      # rupees; "reduce" (or initiate / retry below the case amount) requests a reduction
 
 
 REFUND_FLOW = {"awaiting_review": {"initiated", "resolved"}, "initiated": {"confirmed", "failed", "resolved"}, "failed": {"initiated", "resolved"},
@@ -840,13 +975,17 @@ async def refund_case_action(case_id: str, body: RefundAction, request: Request,
     case = await db.refund_cases.find_one({"id": case_id}, {"_id": 0})
     if not case:
         raise HTTPException(status_code=404, detail="Refund case not found.")
+    if body.action == "reduce":
+        # OWNER-APPROVED P03DC-OD-01: request a lower amount (approved by a different finance administrator before it applies)
+        if body.amount is None:
+            raise HTTPException(status_code=400, detail="Give the reduced refund amount.")
+        return await request_reduction(case, admin, to_paise(body.amount), body.note, request)
     target = {"initiate": "initiated", "retry": "initiated", "confirm": "confirmed", "fail": "failed", "resolve": "resolved"}.get(body.action)
     if not target or target not in REFUND_FLOW[case["status"]]:
         raise HTTPException(status_code=400, detail=f"Cannot {body.action} a refund case that is '{case['status']}'.")
     note = body.note.strip()
     now = now_iso()
     sets = {"status": target, "updated_at": now}
-    lowered = None
     if target == "initiated":
         order = await db.orders.find_one({"id": case["order_id"]}, {"_id": 0})
         if (order or {}).get("payment_status") not in PAID_STATES:
@@ -858,17 +997,17 @@ async def refund_case_action(case_id: str, body: RefundAction, request: Request,
                                                         "collection is not confirmed), so this refund cannot be started yet.")
         room = await refundable_paise(order)
         amt = to_paise(body.amount) if body.amount is not None else case["amount_paise"]
-        if amt <= 0 or amt > min(case["amount_paise"], room):
+        if amt <= 0 or amt > case["amount_paise"]:
+            raise HTTPException(status_code=400, detail="Amount must be between 0.01 and the case amount.")
+        if amt < case["amount_paise"]:
+            # OWNER-APPROVED P03DC-OD-01: asking for a lower amount is a REDUCTION REQUEST (finance roles only, reason required,
+            # approved by a different finance administrator). Nothing is started and the case keeps its amount until approval.
+            return await request_reduction(case, admin, amt, note, request)
+        if amt > room:
             raise HTTPException(status_code=400, detail="Amount must be between 0.01 and the original case amount / refundable balance.")
         # Batch 12 (audit L1): the FIRST initiator stays the initiator through fail -> retry, and everyone who initiated is
         # recorded, so a retry by a colleague cannot launder the maker-checker rule.
-        sets.update({"amount_paise": amt, "method": (body.method or "manual").strip(), "initiated_by": case.get("initiated_by") or admin["id"]})
-        if amt < case["amount_paise"]:
-            # P0-02 (03 decision close-out review): lowering a case reduces what the customer is owed. The reduction is kept on the
-            # case (the first amount is never overwritten), audited with both amounts, and shown to the finance admin who confirms
-            # it (never the initiator) and to the approver of any later write-off, which covers the ORIGINAL amount.
-            sets["original_amount_paise"] = case.get("original_amount_paise") or case["amount_paise"]
-            lowered = {"from": case["amount_paise"], "to": amt, "by": admin["id"], "at": now, "note": note}
+        sets.update({"method": (body.method or "manual").strip(), "initiated_by": case.get("initiated_by") or admin["id"]})
     elif target == "failed":
         if len(note) < 5:
             raise HTTPException(status_code=400, detail="A reason is required.")
@@ -951,8 +1090,6 @@ async def refund_case_action(case_id: str, body: RefundAction, request: Request,
     update = {"$set": sets, "$push": {"events": {"status": target, "at": now, "by": admin["id"], "note": note or body.reference}}}
     if target == "initiated":
         update["$addToSet"] = {"initiators": admin["id"]}
-        if lowered:
-            update["$push"]["amount_changes"] = lowered
     if unset_claim:
         update["$unset"] = {"confirming_reference": "", "confirming_by": "", "confirming_at": ""}
     claim = await db.refund_cases.update_one({"id": case_id, "status": case["status"]}, update)
@@ -963,13 +1100,14 @@ async def refund_case_action(case_id: str, body: RefundAction, request: Request,
     if target == "confirmed":
         if case.get("return_case_id"):
             await _return_refunded(case["return_case_id"])
+        # P03DC-OD-01: the customer is told the amount actually refunded (the booked amount) - never internal approval details
         await create_notification(case["user_id"], "order", "Refund processed",
-                                  f"Your refund for order {case['order_number']} was confirmed (ref {body.reference.strip()}).", meta={"order_id": case["order_id"]})
+                                  f"Your refund of {rupees_text(sets.get('amount_refunded_paise', case['amount_paise']))} for order "
+                                  f"{case['order_number']} was confirmed (ref {body.reference.strip()}).", meta={"order_id": case["order_id"]})
     elif target == "failed":
         await create_notification(case["user_id"], "order", "Refund delayed", f"We could not complete the refund for order {case['order_number']} yet. We will retry.")
     await log_audit(admin, f"refund_case_{body.action}", "refund_case", case_id,
-                    old_value={"status": case["status"], **({"amount_paise": lowered["from"]} if lowered else {})},
-                    new_value={"status": target, **({"amount_paise": lowered["to"], "lowered": True} if lowered else {})}, request=request)
+                    old_value={"status": case["status"]}, new_value={"status": target}, request=request)
     return _view(await db.refund_cases.find_one({"id": case_id}, {"_id": 0}))
 
 

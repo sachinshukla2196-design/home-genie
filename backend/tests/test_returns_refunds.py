@@ -222,12 +222,23 @@ def _act(c, who, cid, action, **kw):
     return c.post(f"/api/admin/refund-cases/{cid}/action", headers=_hdr(S[who]["id"]), json={"action": action, **kw})
 
 
+def _reduce(c, cid, rupees_amount):
+    """P03DC-OD-01: fin requests the lower amount, a different finance admin (super admin) approves it."""
+    req = _act(c, "fin", cid, "reduce", amount=rupees_amount, note="Customer agreed to a partial refund")
+    assert req.status_code == 200 and req.json()["status"] == "pending_approval", req.text
+    ok = c.post(f"/api/admin/finance/approvals/{req.json()['approval']['id']}/approve", headers=_hdr(S["admin"]["id"]), json={"note": ""})
+    assert ok.status_code == 200 and ok.json()["result"]["outcome"] == "reduced", ok.text
+
+
 def test_refund_is_recorded_only_after_an_authorised_confirmation(c):
     o, case = _open_case(c)
     cid = case["id"]
     assert _act(c, "fin", cid, "confirm", reference="UTR1", confirmation_type="manual_reconciliation", note="x" * 12).status_code == 400   # must initiate first
     assert _act(c, "plain", cid, "initiate", amount=case["amount_paise"] / 100 + 1).status_code == 400                                         # cannot raise
-    assert _act(c, "plain", cid, "initiate", method="upi", amount=case["amount_paise"] / 100 - 5).status_code == 200                           # may lower
+    # owner-approved P03DC-OD-01: a plain admin may no longer lower; a finance admin requests it and a different one approves
+    assert _act(c, "plain", cid, "initiate", method="upi", amount=case["amount_paise"] / 100 - 5).status_code == 403
+    _reduce(c, cid, case["amount_paise"] / 100 - 5)
+    assert _act(c, "plain", cid, "initiate", method="upi").status_code == 200                                                                 # starts at the approved amount
     assert _get(c, o["id"]).get("refunded_paise") in (None, 0)                                                                               # nothing recorded yet
     lowered = case["amount_paise"] - 500
     # confirmation rules
@@ -271,7 +282,8 @@ def test_confirm_resumes_cleanly_after_a_crash_between_the_books_and_the_case(c)
 def test_a_reference_cannot_be_reused_for_a_different_case_on_the_same_order(c):
     o, case = _open_case(c)
     c.portal.call(lambda: shop_routes.reverse_order_financials(o["id"], {"id": "a"}, None, 10.0, "UTR-REUSED", "t"))     # a different, earlier refund
-    _act(c, "plain", case["id"], "initiate", method="upi", amount=20.0)
+    _reduce(c, case["id"], 20.0)                                 # P03DC-OD-01: lowered through an approved reduction
+    assert _act(c, "plain", case["id"], "initiate", method="upi").status_code == 200
     r = _act(c, "fin", case["id"], "confirm", reference="UTR-REUSED", confirmation_type="manual_reconciliation", note="Verified in the bank statement")
     assert r.status_code == 409
 

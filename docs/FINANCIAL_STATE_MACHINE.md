@@ -79,13 +79,21 @@ REQUESTS it (`financial_approvals` kind `refund_writeoff`, one waiting request p
 then `──▶ resolved (outcome no_refund, writeoff{requested_by, approved_by, approval_id})` by compare-and-set on the case's state and
 amount; a case that moved on meanwhile is left alone (the approval fails). Closing a `confirmed` case stays one finance step
 (outcome `refunded`).
+**Lowering the amount (owner-approved P03DC-OD-01 (e), 2026-12-07):** never a transition and never one person. From `awaiting_review`
+/ `failed`, "reduce" (or "initiate" / "retry" / the admin order refund below the case amount) by super_admin / accounts_admin with a
+meaningful reason only REQUESTS it (`financial_approvals` kind `refund_reduction`, bound to the case's status, amount and last update;
+one waiting request per case). The case, its status and its reservation stay at the original amount. A different finance admin approves
+it; only then, by compare-and-set on that exact state, `amount_paise` becomes the approved amount, `original_amount_paise` keeps the
+first amount and `amount_changes` gets {from, to, requested_by, approved_by, reason, requested_at, approved_at, approval_id}; the
+reservation then shrinks to it. A case that moved on meanwhile is left alone (the approval fails). The case is then started at the
+approved amount (by any admin role, as before). The reduced part is a partial write-off (reconciliation `partial_writeoff_*`).
 **Re-opened obligation (owner-approved P03B-OD-02):** an obligation (G1 `cancel:`, late `late:`, G2 `vreject:` / `rto:`) that other open
 cases covered records that coverage on the order (`refund_coverage`); when a covering case reaches `resolved / no_refund`, ONE case
 `reopen:<obligation key>:<closed case id>` (the obligation's kind, `reopen{…}` details) opens in `awaiting_review` for
 min(coverage not yet re-opened, closed case amount, refundable − open cases), reserved like every case. Paid covering cases re-open
 nothing; writing off the obligation's own case re-opens nothing.
 
-## Maker-checker (wallet credit, vendor adjustment, refund write-off, duplicate payment refunded)
+## Maker-checker (wallet credit, vendor adjustment, refund write-off, refund reduction, duplicate payment refunded)
 `pending ──approve (finance, ≠ maker; CAS)──▶ approving ──executor (idempotent key)──▶ approved` / `failed`; `pending ──reject──▶
 rejected`. An `approving` claim older than 5 minutes can be taken over by another finance admin (never the maker) (C-18).
 A transient refusal by the executor (429 / 503 / 504) returns `approving ──▶ pending` (same checker, `last_error`, attempt count) so it

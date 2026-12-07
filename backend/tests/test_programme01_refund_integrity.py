@@ -115,7 +115,12 @@ def test_booking_more_than_is_still_refundable_is_rejected_and_the_case_stays_op
     assert w.run(lambda: payout_block(held)) is not None               # the open case still holds the order
     # finance corrects it: fail, re-initiate at the right amount, confirm with the SAME bank reference
     assert w.act("fin", x["id"], "fail", note="Amount was too high").status_code == 200
-    assert w.act("adm", x["id"], "retry", amount=1000).status_code == 200
+    # owner-approved P03DC-OD-01: the plain admin may not lower it; finance requests the reduction and another finance admin approves
+    assert w.act("adm", x["id"], "retry", amount=1000).status_code == 403
+    red = w.act("fin", x["id"], "reduce", amount=1000, note="Only the remaining balance is refundable")
+    assert red.status_code == 200 and red.json()["status"] == "pending_approval"
+    assert w.approve("sup", red.json()["approval"]["id"]).status_code == 200
+    assert w.act("adm", x["id"], "retry").status_code == 200
     assert w.confirm("fin2", x["id"], ref).status_code == 200
     got = w.case(x["id"])
     assert got["status"] == "confirmed" and got["amount_refunded_paise"] == 100000

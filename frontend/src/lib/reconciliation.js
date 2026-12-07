@@ -73,6 +73,8 @@ export const REASON_LABELS = {
   paid_without_commission_plan: "Paid order without a commission plan",
   paid_vendor_group_without_sale_entry: "Paid vendor group without its sale entry",
   negative_stock: "Negative stock",
+  refund_partially_written_off: "Refund lowered with approval (partial write-off)",
+  refund_reduced_without_approval: "Refund lowered without a second approval",
 };
 
 export const CHECK_LABELS = {
@@ -87,6 +89,8 @@ export const CHECK_LABELS = {
   vendors_checked: "Vendors checked", vendors_overpaid: "Vendors overpaid",
   obligations_without_case: "Obligations without a case", unrecorded_cancelled_money: "Unrecorded cancelled money", cases_failed: "Refund cases failed",
   obligations_to_reopen: "Refunds owed again, not re-opened yet",
+  reductions_without_approval: "Refunds lowered without a second approval", partial_writeoff_cases: "Refunds partly written off",
+  partial_writeoff_paise: "Partly written off (total)", reduction_requests_pending: "Refund reductions awaiting approval",
   completion_due: "Completion due", completion_blocked_for_finance: "Completion blocked for finance", plan_missing: "Commission plan missing",
   sale_entry_missing: "Sale entry missing", plans_unfunded_for_review: "Plans unfunded (review)",
   stock_negative: "Negative stock", journal_stuck: "Stock journal stuck",
@@ -107,6 +111,8 @@ export const REMEDIATION_TEXT = {
   finance_review_wrong_order_or_amount: "Finance to check whether the collection was recorded on the wrong order or with the wrong amount.",
   finance_review_commission: "Finance to review the commission recorded on goods that were not supplied.",
   review_evidence_reference: "Check the courier / provider reference: the same reference appears on more than one order.",
+  none_approved_partial_writeoff: "No action: a different finance administrator approved this reduction. Shown so written-off amounts stay visible.",
+  finance_review_reduction: "Finance to review why this refund was lowered without a second approval, and correct it through the refunds workflow.",
 };
 
 export const FIELD_LABELS = {
@@ -116,6 +122,7 @@ export const FIELD_LABELS = {
   detected_at: "Detected at", reports: "Reports", remediation: "Remediation", user_id: "User ID", commission_id: "Commission ID",
   op_key: "Operation key", settlement_id: "Settlement ID", number: "Settlement number", withdrawal_id: "Withdrawal ID", status: "Status",
   difference_paise: "Difference", product_id: "Product ID", order_vendor: "Order / vendor", wallets: "Wallets",
+  original_amount_paise: "Original amount", current_amount_paise: "Amount now owed", approval_ids: "Approval IDs",
 };
 
 /** Detail-view field order; any other field the server sends follows, alphabetically. */

@@ -692,3 +692,25 @@ no assertion removed; the 03-F F-R05 test split into "re-opened" + "legacy cover
 - Full regression: 89 suites, **1,974 passed / 0 failed / 0 skipped**.
 - Live suites: 96 passed / 6 skipped. Frontend quality: exit 0 (67 / 67). pyflakes: no new warnings. Browser check: 19 / 19.
 - Not committed. **Verdict:** Programme 03 meets its documented closure criteria; awaiting owner review and commit approval; deployment gated by P1-01.
+
+# P03DC-OD-01 (e) — refund reduction maker-checker (2026-12-07)
+Uncommitted, on `programme-03-payments-finance` over `f97066d` (= `origin/main`). Report: `HOME_GENIES_P03DC_OD01_REFUND_REDUCTION_REPORT.md`.
+
+## What was built
+- Owner-approved: only super_admin / accounts_admin may request a lower refund amount, with a meaningful reason, on every backend path
+  (refund-case `reduce`, `initiate` / `retry` below the case amount, admin order refund below the case amount); a different finance
+  admin approves (`financial_approvals` kind `refund_reduction`); the case and its reservation keep the original amount until then; the
+  approval is bound to the case's status, amount and last update; the reduced part is a partial write-off in reconciliation.
+- `initiate_case_as` no longer lowers; the customer's "Refund processed" notice states the amount actually refunded.
+- Found while testing (A1, Medium): `submit_for_target` could open a second waiting request under a race (also P0-02 write-offs);
+  numbering now counts closed requests only.
+
+## Existing tests changed
+Policy-driven only: four tests that lowered a refund in one step now request + approve it and also assert that the old one-person
+lowering is refused (`test_returns_refunds` ×2, `test_p03e…::test_e1_closing_or_lowering…`, `test_p03_decision_closeout::test_review1`,
+`test_programme01_refund_integrity::test_booking_more_than…`). No assertion removed.
+
+## Final verification
+- Full regression: 90 suites, **1,998 passed / 0 failed / 0 skipped**; new suite 24 passed (6 consecutive clean runs).
+- Live suites: 96 passed / 6 skipped. Frontend: lint 0 errors, 70 / 70 tests, CI build compiled. pyflakes: no new warnings. Mutation checks: all caught. Browser (strict capture): 17 / 17, no unexpected event.
+- Not committed. **Verdict:** Programme 03 — Engineering complete — awaiting review and commit approval; deployment gated by P1-01.

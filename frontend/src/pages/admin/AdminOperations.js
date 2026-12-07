@@ -71,7 +71,12 @@ function Approvals({ fin }) {
   if (!fin) return <p className="text-sm text-muted2">Finance administrators only.</p>;
   return <Table testid="ops-approvals" state={s} empty="Nothing waiting for a second approval." columns={[
     { h: "Action", r: (a) => <><b>{a.label}</b><div className="text-xs text-muted2">{day(a.created_at)}</div></> },
-    { h: "Details", r: (a) => <span className="font-mono text-xs">{Object.entries(a.summary || {}).map(([k, v]) => `${k}: ${v}`).join(" · ")}</span> },
+    { h: "Details", r: (a) => <>
+      {/* P03DC-OD-01: the approver sees exactly what a reduction does to the customer's refund */}
+      {a.kind === "refund_reduction" && a.summary && <div className="mb-1 text-sm font-semibold text-choco-800" data-testid={`appr-reduction-${a.id}`}>
+        Lower refund {a.summary.case} from {rupees(a.summary.current_amount_paise)} to {rupees(a.summary.proposed_amount_paise)} ({rupees(a.summary.current_amount_paise - a.summary.proposed_amount_paise)} less)
+        {a.summary.original_amount_paise > a.summary.current_amount_paise && <> · originally {rupees(a.summary.original_amount_paise)}</>}</div>}
+      <span className="font-mono text-xs">{Object.entries(a.summary || {}).filter(([k]) => !k.endsWith("_paise")).map(([k, v]) => `${k}: ${v}`).join(" · ")}</span></> },
     { h: "Reason", r: (a) => a.reason },
     { h: "", r: (a) => <>
       <Act testid={`appr-ok-${a.id}`} onClick={() => run(() => API.post(`/admin/finance/approvals/${encodeURIComponent(a.id)}/approve`, { note: "" }), "Approved and applied", reload)}>Approve</Act>
@@ -91,13 +96,19 @@ function Refunds({ fin }) {
       { h: "Case", r: (c) => <><b className="font-mono">{c.number}</b><div className="text-xs text-muted2">{c.kind} · order {c.order_number || c.order_id?.slice(0, 8)}</div>
         {c.reopen && <div className="mt-1 text-xs font-semibold text-choco-800" data-testid={`refund-reopened-${c.id}`}>Owed again: case {c.reopen.closed_case_number} that covered it was closed without a refund</div>}
         {c.writeoff && <div className="mt-1 text-xs text-muted2">Closed without refund · approved by a second finance admin</div>}</> },
-      { h: "Amount", r: (c) => <>{rupees(c.amount_paise)}{c.original_amount_paise > c.amount_paise && <div className="text-xs font-semibold text-choco-800" data-testid={`refund-lowered-${c.id}`}>lowered from {rupees(c.original_amount_paise)}</div>}</> },
+      { h: "Amount", r: (c) => <>{rupees(c.amount_paise)}{c.original_amount_paise > c.amount_paise && <div className="text-xs font-semibold text-choco-800" data-testid={`refund-lowered-${c.id}`}>lowered from {rupees(c.original_amount_paise)}</div>}
+        {c.pending_reduction && <div className="text-xs font-semibold text-choco-800" data-testid={`refund-reduction-pending-${c.id}`}>Lower to {rupees(c.pending_reduction.proposed_amount_paise)} waiting for approval</div>}</> },
       { h: "Status", r: (c) => <CaseStatus status={c.status} /> },
       { h: "", r: (c) => <>
         {["awaiting_review", "failed"].includes(c.status) && <Act onClick={() => { const m = ask("Refund method (e.g. upi, bank, gateway):", "upi"); if (m) act(c, { action: c.status === "failed" ? "retry" : "initiate", method: m }, "Refund initiated"); }}>Initiate</Act>}
         {fin && c.status === "initiated" && <Act onClick={() => { const ref = ask("Refund reference (UTR / gateway refund id):"); if (!ref) return; const note = ask("How you verified it (at least 10 characters):", "Verified in bank statement"); if (note) act(c, { action: "confirm", reference: ref, confirmation_type: "manual_reconciliation", note }, "Refund confirmed"); }}>Confirm (other admin)</Act>}
         {c.status === "initiated" && <Act danger onClick={() => { const n = ask("Why did the refund fail?"); if (n) act(c, { action: "fail", note: n }, "Marked failed"); }}>Failed</Act>}
         {fin && c.status === "confirmed" && <Act onClick={() => { const n = ask("Closing note:"); if (n) act(c, { action: "resolve", note: n }, "Case closed"); }}>Close</Act>}
+        {fin && ["awaiting_review", "failed"].includes(c.status) && !c.pending_reduction && <Act testid={`refund-reduce-${c.id}`} onClick={() => {
+          const amt = ask(`Lower this refund to (₹, less than ${rupees(c.amount_paise)}). A different finance admin must approve it:`, "");
+          if (!amt) return;
+          const why = ask("Why is the customer owed less? (at least 10 characters)");
+          if (why) act(c, { action: "reduce", amount: Number(amt), note: why }, "Sent for approval"); }}>Reduce amount</Act>}
         {fin && ["awaiting_review", "failed"].includes(c.status) && <Act danger testid={`refund-writeoff-${c.id}`} onClick={() => { const n = ask("Why is no refund owed? (A different finance admin must approve this.)"); if (n) act(c, { action: "resolve", note: n }, "Sent for approval"); }}>Close without refund</Act>}
       </> },
     ]} />

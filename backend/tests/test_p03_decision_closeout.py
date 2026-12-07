@@ -530,13 +530,19 @@ def test_review1_a_lowered_case_shows_its_reduction_and_a_write_off_reopens_what
     total = o["total_paise"]
     cover = _open(c, o, total, f"cover-low:{o['id']}")
     _cancel(c, o)
-    # one person lowers the covering case to 1 paisa (an obligation reduction): it is kept, audited with both amounts, shown
-    assert _act(c, cover["id"], "support", "initiate", method="upi", amount=0.01).status_code == 200
+    # owner-approved P03DC-OD-01: support can no longer lower; a finance admin requests the reduction to 1 paisa and a different
+    # one approves it. It is kept, audited with both amounts and both people, and shown
+    assert _act(c, cover["id"], "support", "initiate", method="upi", amount=0.01).status_code == 403
+    r = _act(c, cover["id"], "fin", "reduce", amount=0.01, note="Customer agreed to keep the goods")
+    assert r.status_code == 200 and r.json()["status"] == "pending_approval"
+    assert _approve(c, r.json()["approval"]["id"], "fin2").status_code == 200
     got = _case(c, cover["id"])
     assert got["amount_paise"] == 1 and got["original_amount_paise"] == total
-    assert got["amount_changes"][0]["from"] == total and got["amount_changes"][0]["to"] == 1 and got["amount_changes"][0]["by"] == S["support"]["id"]
-    a = _audits(c, "refund_case_initiate", cover["id"])
+    ch = got["amount_changes"][0]
+    assert ch["from"] == total and ch["to"] == 1 and ch["requested_by"] == S["fin"]["id"] and ch["approved_by"] == S["fin2"]["id"]
+    a = _audits(c, "refund_case_reduce", cover["id"])
     assert a[-1]["old_value"]["amount_paise"] == total and a[-1]["new_value"]["amount_paise"] == 1
+    assert _act(c, cover["id"], "support", "initiate", method="upi").status_code == 200       # started at the approved amount
     assert _act(c, cover["id"], "fin", "fail", note="Customer bank rejected it").status_code == 200
     aid = _request_writeoff(c, cover["id"])
     assert _approval(c, aid)["summary"]["original_amount"] == total / 100            # the approver sees what was cut

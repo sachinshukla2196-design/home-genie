@@ -113,9 +113,16 @@ export default function AdminOrders() {
     if (amt === null) return;
     const ref = window.prompt("Refund payment reference (UTR / Razorpay refund id) — mandatory:");
     if (!ref || !ref.trim()) { toast.error("Refund reference is mandatory"); return; }
+    // P03DC-OD-01: less than the full amount may lower a refund already owed - that needs a reason and a second finance admin
+    let reason = "";
+    if (Number(amt) < Number(remaining)) {
+      const r = window.prompt("Reason for refunding less than the full amount (at least 10 characters). If this lowers a refund already owed, a different finance admin must approve the reduction first:");
+      if (r === null) return;
+      reason = r.trim();
+    }
     const cancel = window.confirm("Also mark this order as CANCELLED? (OK = cancelled, Cancel = keep status)");
     try {
-      const { data } = await API.post(`/admin/orders/${o.id}/refund`, { amount: Number(amt), reference: ref.trim(), cancel_order: cancel });
+      const { data } = await API.post(`/admin/orders/${o.id}/refund`, { amount: Number(amt), reference: ref.trim(), cancel_order: cancel, reason });
       // Batch 12 (audit C-4): nothing moves until a different finance admin confirms the case in Operations, Refunds.
       toast.success(data.message || "Refund recorded for confirmation by a different finance admin.");
       load();

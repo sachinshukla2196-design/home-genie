@@ -499,6 +499,10 @@ async def refund_order(order_id: str, body: RefundBody, request: Request, admin:
     if body.amount is not None and (to_paise(body.amount) <= 0 or to_paise(body.amount) > remaining_p):
         raise HTTPException(status_code=400, detail=f"Refund amount must be between 0 and ₹{paise_to_float(remaining_p)}.")
     case = None
+    if body.cancel_order and o.get("status") != "cancelled" and body.amount is not None and to_paise(body.amount) < remaining_p:
+        # P03DC-OD-01: this will lower the cancellation's refund case - refuse a missing reason BEFORE anything is cancelled
+        from returns_routes import reduction_reason
+        reduction_reason(body.reason)
     if body.cancel_order and o.get("status") != "cancelled":
         # Programme 03-D (review F6): pinned to the payment state read - the refund marker below is decided from it
         cancelled = await db.orders.update_one({"id": order_id, "status": {"$ne": "cancelled"}, "payment_status": o.get("payment_status")}, {
@@ -528,15 +532,27 @@ async def refund_order(order_id: str, body: RefundBody, request: Request, admin:
         if case is None:      # Programme 03-E: every refundable rupee is already promised by other cases (or refunded)
             raise HTTPException(status_code=409, detail="Nothing is left to refund on this order: other refund cases already cover it.")
     elif body.amount is not None and to_paise(body.amount) < case["amount_paise"]:
-        case["amount_paise"] = to_paise(body.amount)
+        # OWNER-APPROVED P03DC-OD-01: a lower amount than the case owes is a REDUCTION REQUEST (finance role and a reason
+        # required, the same checks as the refund-case action). The case and its reservation keep the full amount and nothing is
+        # started; once a different finance administrator approves it, record the refund again at the approved amount.
+        from returns_routes import request_reduction
+        out = await request_reduction(case, admin, to_paise(body.amount), body.reason, request)
+        await log_audit(admin, "refund_reduction_requested_from_order", "order", order_id,
+                        new_value={"case_id": case["id"], "approval_id": out["approval"]["id"], "amount_paise": case["amount_paise"],
+                                   "proposed_amount_paise": to_paise(body.amount), "reference": ref, "cancel_order": body.cancel_order},
+                        request=request)
+        return {"ok": True, "status": "pending_approval", "approval": out["approval"], "case_id": case["id"],
+                "message": out["message"] + " Then record the refund again at the approved amount."}
     if case["status"] == "awaiting_review":
         case = await initiate_case_as(case, admin, case["amount_paise"], body.reason, proposed_reference=ref)
         from returns_routes import sync_refund_holds
-        await sync_refund_holds(order_id)          # Programme 03-E: a lowered case releases the rest of its reservation
+        await sync_refund_holds(order_id)          # Programme 03-E: idempotent; only ever releases / shrinks
     elif admin["id"] not in ({case.get("initiated_by")} | set(case.get("initiators") or [])):
         raise HTTPException(status_code=409, detail="This refund is already being handled. Open it from Operations, Refunds.")
     await log_audit(admin, "refund_recorded_for_confirmation", "order", order_id,
-                    new_value={"case_id": case["id"], "amount_paise": case["amount_paise"], "reference": ref, "cancel_order": body.cancel_order},
+                    new_value={"case_id": case["id"], "amount_paise": case["amount_paise"], "reference": ref, "cancel_order": body.cancel_order,
+                               **({"original_amount_paise": case["original_amount_paise"]}
+                                  if int(case.get("original_amount_paise") or 0) > int(case["amount_paise"]) else {})},
                     request=request)
     return {"ok": True, "status": "pending_confirmation", "case": {k: v for k, v in case.items() if k != "_id"},
             "message": "Refund recorded. A different finance admin must confirm it in Operations, Refunds before it is final."}
