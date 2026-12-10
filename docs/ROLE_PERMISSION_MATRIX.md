@@ -77,6 +77,17 @@ Two-person rules (2026-12-07): lowering a refund amount is requested by super_ad
 (creator ≠ approver, approver ≠ payer; creator = payer is open decision D-02); withdrawals (approver ≠ payer); KYC (editor ≠
 verifier); products an admin prepares for a vendor (preparer ≠ approver).
 
+Marketing (Programme 08, 2026-12-08, uncommitted): campaigns are authored and published by super_admin / admin and approved by a DIFFERENT
+administrator — super_admin / admin, or super_admin / accounts_admin when the campaign carries a coupon; support_admin reads only. HomeGenie
+product links need role distributor + status green. Coupons (OD-P08-02, approved part): only these admin roles create, configure,
+approve, publish, pause or end them; HomeGenies may only share admin-created coupons (not yet: coupons cannot be used at checkout).
+No new role (D-16); interim scope is OD-P08-04.
+
 Expanding platform roles (Finance Admin, Catalogue Admin, Vendor / Customer Operations, Reports Viewer, custom platform roles) is
 **BLOCKED BY OWNER DECISION D-16** because each needs a decision on money authority. The vendor permission engine above is the
 pattern that would be reused.
+
+## Product alignment (2026-12-10)
+No role added or broadened. New: allowing HomeGenies to share a published campaign (super_admin, admin; reason; audited); a member's
+own read-only activation status and cart check. Team commission retired: its setting can only be 0, and no role can release a legacy
+team commission. Details: `HOME_GENIES_PERMISSION_MATRIX.md` §16.

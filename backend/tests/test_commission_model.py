@@ -99,12 +99,16 @@ def _age(c, oid):
 
 
 # ================================================================ the formula itself is unchanged
-def test_thirty_ten_five_on_the_pre_gst_subtotal_stacks_on_every_eligible_sale(c):
+def test_thirty_ten_on_the_pre_gst_subtotal_stacks_on_every_eligible_sale_and_team_is_retired(c):
+    # Team commission (5%, one more level up) was retired on 2026-12-10: the team member is in the chain and green, and
+    # still gets nothing. Nothing is redirected to anyone else.
     for _ in range(2):                                                         # recurring, not first purchase only
         o = _order(c)
-        assert _distribute(c, o)["credited"] == 3
+        assert _distribute(c, o)["credited"] == 2
         assert sorted((x["type"], x["amount_paise"]) for x in _comms(c, o["id"])) == [
-            ("COMMISSION_DIRECT", 30000), ("COMMISSION_REFERRAL", 10000), ("COMMISSION_TEAM", 5000)]
+            ("COMMISSION_DIRECT", 30000), ("COMMISSION_REFERRAL", 10000)]
+        assert not any(x["user_id"] == S["team"] for x in _comms(c, o["id"]))
+        assert [i["type"] for i in _plan(c, o["id"])["items"]] == ["COMMISSION_DIRECT", "COMMISSION_REFERRAL"]
 
 
 def test_a_frozen_plan_keeps_its_rates_after_a_settings_change_and_new_orders_use_the_new_rates(c):
@@ -126,8 +130,8 @@ def test_company_owned_merchandise_is_recorded_as_sufficiently_funded(c):
     o = _order(c)
     _distribute(c, o)
     f = _plan(c, o["id"])["funding"]
-    assert f["company_lines_paise"] == 100000 and f["platform_revenue_paise"] == 100000 and f["commission_paise"] == 45000
-    assert f["sufficient"] is True and f["residual_paise"] == 55000 and f["cost_of_goods"] == "not_modelled"
+    assert f["company_lines_paise"] == 100000 and f["platform_revenue_paise"] == 100000 and f["commission_paise"] == 40000
+    assert f["sufficient"] is True and f["residual_paise"] == 60000 and f["cost_of_goods"] == "not_modelled"
 
 
 @pytest.mark.parametrize("vendor,fee,sufficient", [("V20", 20000, False), ("V50", 50000, True), ("VNONE", 0, False)])
@@ -136,9 +140,9 @@ def test_vendor_merchandise_is_assessed_against_the_agreed_platform_fee_and_comm
     _distribute(c, o)
     f = _plan(c, o["id"])["funding"]
     assert f["vendor_lines_paise"] == 100000 and f["vendor_platform_fee_paise"] == fee and f["sufficient"] is sufficient
-    assert f["residual_paise"] == fee - 45000
+    assert f["residual_paise"] == fee - 40000
     assert f["vendors_without_agreement"] == (["VNONE"] if vendor == "VNONE" else [])
-    assert sum(x["amount_paise"] for x in _comms(c, o["id"])) == 45000          # the earned commission is paid in full
+    assert sum(x["amount_paise"] for x in _comms(c, o["id"])) == 40000          # the earned commission is paid in full
 
 
 def test_the_funding_report_lists_insufficient_plans_for_finance_only(c):
@@ -164,7 +168,7 @@ def test_a_historical_plan_without_a_snapshot_is_counted_as_unassessed_and_never
 def _legacy_cod_commissions(c, mutate):
     """Commission created while COD was fully proven (or by a legacy path), then the order's evidence no longer proves it."""
     o = _order(c, method="cod")
-    assert _distribute(c, o)["credited"] == 3
+    assert _distribute(c, o)["credited"] == 2
     _age(c, o["id"])
     _run(c, lambda: db.orders.update_one({"id": o["id"]}, {"$set": mutate}))
     return o
@@ -227,10 +231,10 @@ def test_buyer_in_two_positions_earns_nothing_and_nothing_is_redirected(c):
 
 def test_a_refund_after_a_skipped_recipient_claws_back_only_what_was_paid(c):
     o = _order(c, buyer="referrer")
-    assert _distribute(c, o, buyer="referrer")["credited"] == 2
+    assert _distribute(c, o, buyer="referrer")["credited"] == 1          # direct only: the referrer is the buyer, team is retired
     res = _run(c, lambda: shop_routes.reverse_order_financials(o["id"], {"id": S["super"]}, None, reference="CM-RF", reason="t"))
-    assert res["reversed"] == 2
-    assert sorted(x["status"] for x in _comms(c, o["id"])) == ["REVERSED", "REVERSED"]
+    assert res["reversed"] == 1
+    assert sorted(x["status"] for x in _comms(c, o["id"])) == ["REVERSED"]
     assert not any(x["user_id"] == S["referrer"] for x in _comms(c, o["id"]))
 
 

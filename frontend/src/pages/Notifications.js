@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/EmptyState";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PageHeader } from "@/components/PageHeader";
+import { OffersPanel } from "@/components/OffersPanel";
 import { Stagger, StaggerItem } from "@/components/motion";
 import { useI18n } from "@/context/I18nContext";
 import { API, apiError } from "@/lib/api";
@@ -52,6 +53,7 @@ export default function Notifications() {
           ))}
         </Stagger>
       )}
+      <OffersPanel />
     </div>
   );
 }

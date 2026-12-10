@@ -1060,6 +1060,14 @@ async def admin_update_settings(body: SettingsBody, request: Request, admin: dic
         # reason. The history entry is written in the SAME update as the new value, then audited.
         entry = return_window_change_entry(admin, "business_settings.return_window_days", old.get("return_window_days"),
                                            upd["return_window_days"], body.return_window_reason)
+    if "commission_team_pct" in upd:
+        # Team commission was retired on 2026-12-10 (no team / downline commission). The engine no longer reads this setting;
+        # it can only be set to 0, so no screen or report can show a live team rate.
+        if upd["commission_team_pct"] == old.get("commission_team_pct"):
+            upd.pop("commission_team_pct")                    # a form re-sending the stored value changes nothing
+        elif upd["commission_team_pct"] != 0:
+            raise HTTPException(status_code=422, detail="Team commission has been retired. Its percentage can only be set to 0.")
+        changed_money = [k for k in changed_money if k != "commission_team_pct"]   # recording 0 changes no one's pay
     problems = _settings_problems({**{k: old.get(k) for k in _PCT}, **upd})
     if problems:
         raise HTTPException(status_code=422, detail="; ".join(problems))

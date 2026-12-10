@@ -21,6 +21,7 @@ os.environ.pop("STRIPE_API_KEY", None)
 
 from fastapi.testclient import TestClient  # noqa: E402
 import server  # noqa: E402
+from homegenie_sharing import issue_token  # noqa: E402  (OD-P08-01: orders carry a signed referral token)
 import db_indexes  # noqa: E402
 import shop_routes  # noqa: E402
 from stripe_checkout import CheckoutStatusResponse, CheckoutSessionResponse, WebhookResponse  # noqa: E402
@@ -100,7 +101,7 @@ def c():
 
 def _order(c, qty=1, ref="HG030001"):
     o = c.post("/api/orders", json={"items": [{"product_id": "p3A", "quantity": qty}], "address": ADDR, "payment_method": "online",
-                                    **({"seller_ref": ref} if ref else {})}, headers=_hdr("cust"))
+                                    **({"attribution_token": issue_token(ref=ref)} if ref else {})}, headers=_hdr("cust"))
     assert o.status_code == 200, o.text
     return o.json()
 

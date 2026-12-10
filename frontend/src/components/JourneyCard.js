@@ -2,15 +2,16 @@ import React from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, useReducedMotion } from "framer-motion";
 import {
-  UserPlus, ShoppingCart, Coins, Users, Trophy, Check, ChevronRight, Lock, Sparkles,
+  UserPlus, ShoppingCart, Coins, Share2, Trophy, Check, ChevronRight, Lock, Sparkles,
   ShieldCheck, Eye, HeartHandshake, Award,
 } from "lucide-react";
 import { ProgressBar } from "@/components/motion";
 
 /**
  * "How HomeGenie works" — five honest steps, each ticked from the user's real /api/dashboard data:
- *   1 approved (status green) · 2 has placed an order or made a sale · 3 has points credited
- *   4 has referred customers · 5 holds a badge this month.
+ *   1 active HomeGenie (status green: one paid order of Rs 2,500+ before GST, then admin approval) · 2 has placed an order
+ *   3 has points credited · 4 has made a sale through a product link · 5 holds a badge this month.
+ * Step 4 counts SALES through product links, never sign-ups (no recruitment step).
  * Nothing here credits anything; it only reflects what the account already shows.
  */
 const EASE = [0.16, 1, 0.3, 1];
@@ -21,9 +22,9 @@ export function journeySteps(d) {
   const b = d?.badge || {};
   return [
     { id: 1, icon: UserPlus, done: d?.user?.status === "green" },
-    { id: 2, icon: ShoppingCart, done: (s.total_orders || 0) > 0 || (s.sales_count || 0) > 0, to: "/app/products", cta: "jr.s2.cta" },
+    { id: 2, icon: ShoppingCart, done: (s.total_orders || 0) > 0, to: "/app/products", cta: "jr.s2.cta" },
     { id: 3, icon: Coins, done: (w.total_earned || 0) > 0 || (w.pending_balance || 0) > 0, to: "/app/wallet", cta: "jr.s3.cta" },
-    { id: 4, icon: Users, done: (s.referral_count || 0) > 0, to: "/app/referral", cta: "jr.s4.cta" },
+    { id: 4, icon: Share2, done: (s.sales_count || 0) > 0, to: "/app/studio", cta: "jr.s4.cta" },
     { id: 5, icon: Trophy, done: Boolean(b.badge), to: null },
   ];
 }

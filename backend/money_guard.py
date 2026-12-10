@@ -30,6 +30,10 @@ AREAS = {
     "stock": ("stock_txns_key_unique",),
     "orders": ("orders_order_number_unique",),
     "withdrawals": ("withdrawal_requests_user_key_unique",),       # Programme 03 (B-022): one request per idempotency key
+    # Programme 08: one link per HomeGenie and product, unique codes, one active attribution per customer (OD-P08-01: the first
+    # valid referral), one coupon code in use
+    "attribution": ("hg_links_code_unique", "hg_links_owner_product_unique", "customer_attributions_one_active"),
+    "marketing": ("marketing_campaigns_id_unique", "marketing_campaigns_coupon_lock_unique"),
 }
 OK_TTL, BAD_TTL = 300.0, 15.0
 _cache = {"at": 0.0, "state": None}

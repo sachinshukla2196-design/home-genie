@@ -16,7 +16,7 @@ Decision IDs: `HOME_GENIES_OWNER_DECISION_REGISTER.md`. Sequence and gates: `HOM
 | DEF-06 | Default "Place order" uses Stripe; unconfigured → 503 after the order is created (stock held until the 15-min expiry) | `Checkout.js`, `shop_routes.py` `_stripe` | P1 | P03 (P0-01) |
 | DEF-07 | Customer "Pay now" on a pending order opens an empty checkout | Programme 00 workflow audit (B-029) — not re-verified in the browser | P2 | P04 |
 | DEF-08 | ~~Legacy reports export personal contact data to every admin role, unaudited; float money; silent row caps~~ **CORRECTED 2026-11-24 (W4)** — masked, audited, export roles, paise money, refused instead of cut; see §8 | `admin_routes.py` reports | — | — |
-| DEF-09 | Referral page labels a sponsor-registration link "Shop with me" | `Referral.js` (MS §1) | P2 | P08 (B-034) |
+| DEF-09 | ~~Referral page labels a sponsor-registration link "Shop with me"~~ **FIXED 2026-12-08 (Programme 08, uncommitted)** — the page is an "Invite to register" link that earns nothing; product sharing moved to Share & Sell (`/app/studio`) | `Referral.js`, `Studio.js` | — | P08 done |
 | DEF-10 | Admin server upload on a plain-http local server returns `http://` URLs that the image validator refuses (local only) | Programme 01 browser check (B-041) | P3 | P05 |
 | DEF-11 | Privacy page promises deletion; code only deactivates. Refund policy promises refunds to the original method; no provider refund exists | `Legal.js`, `admin_routes.py:1237`, `returns_routes.verify_provider_refund` | P1 | P02 (P0-05) / P03 / legal |
 
@@ -108,7 +108,7 @@ Decision IDs: `HOME_GENIES_OWNER_DECISION_REGISTER.md`. Sequence and gates: `HOM
 | B-031 payment-exceptions 1,000-order window | open | P05 |
 | B-032 dependency currency | **done (W6, 2026-11-24)**; residual W6-R1…W6-R8 (§8) | — |
 | B-033 environment hygiene (partly documented in P01) | partly done | P05 |
-| B-034 "Shop with me" copy | open (DEF-09) | P08 |
+| B-034 "Shop with me" copy | **done (Programme 08, 2026-12-08, uncommitted)** | — |
 | B-035 UI tests / R-14 | open | P02 W8 / P05 |
 | B-036 profile photo http / data URIs | open | P02 |
 | B-037 lockout abuse, enumeration (L7, L8) | open | P02 |
@@ -195,6 +195,24 @@ Decision IDs: `HOME_GENIES_OWNER_DECISION_REGISTER.md`. Sequence and gates: `HOM
 | P03DC-OD01-R4 | A waiting reduction does not stop anyone from starting the refund at the FULL amount; that makes the reduction stale (its approval is refused and marked failed). Deliberate (customer-favourable; a finance admin cannot stall a full refund by filing a reduction). The admin order-refund path needs two steps for a lower amount: request, then record the refund again once approved | Low (UX) | UX pass |
 | P03DC-OD01-R5 | A reduction cannot be requested while a write-off of the same case waits (409); the reverse is allowed and safe (a reduction approved first makes the write-off stale, a write-off approved first makes the reduction stale) | Info | — |
 | P03DC-OD01-A1 | **Found and fixed while testing (2026-12-07):** `financial_approvals.submit_for_target` numbered a new request from ALL earlier requests, so a request racing past the "one waiting?" check could open a SECOND waiting request for the same case (affected P0-02 write-offs too). Now numbered from closed requests only, so racers share one key and the unique id admits one. Deterministic test `test_a_request_racing_past_the_waiting_check…` fails on the old numbering | Medium (fixed) | done (uncommitted) |
+| P08-R1 | Coupons are configured (incl. single-use), approved, quoted, and the usage ledger (hold → redeemed / released / expired) is ready, but coupon CHECKOUT IS DISABLED: an order carrying a coupon is refused (409) and nothing is discounted, until OD-P08-02 (a)–(f) decide funding, commission and settlement base, GST, refund allocation and coupon sharing by HomeGenies. Then: wire hold at order creation, confirm at payment / COD delivery, release on cancellation, and the discount into order totals, invoices, settlement and refunds | Medium | owner + tax adviser (OD-P08-02) |
+| P08-R2 | ~~First-valid engine dormant~~ **Done 2026-12-08:** OD-P08-01 approved (first valid link, 15 days from opening) and implemented with signed referral tokens and account persistence (uncommitted) | — | done (uncommitted) |
+| P08-R3 | Attribution before sign-in lives in the visitor's browser (the first signed referral token, up to 15 days); it reaches the account only when the visitor signs in on THAT browser. A visitor who opens a link on one device and only ever signs in on another is not attributed. Recipients must sign in before seeing the product (OD-M1). No cross-device anonymous tracking is done or promised | Info | owner (OD-M1) |
+| P08-R15 | Release note for OD-P08-01: share codes held by browsers BEFORE this release (old format, no signed time) are ignored; those visitors must open a HomeGenie link again. Older app versions that still send bare `seller_ref` / `share_link_code` with an order get no attribution until they reload | Low (ops) | deployment note |
+| P08-R16 | Referral tokens are signed with a key derived from `JWT_SECRET`: rotating it invalidates tokens not yet saved to an account (those visitors must open a link again); saved attributions are unaffected | Info | runbook |
+| P08-R17 | OD-P08-01 interpretations to confirm: (i) after a window ends the customer is unattributed until a NEW link is opened (a link opened during the earlier window does not count); (ii) across two devices before sign-in, the first referral SAVED to the account wins; (iii) a link revoked by an admin before sign-in / order is not honoured | Low | owner (confirm) |
+| P08-R18 | A customer holding two different valid tokens (two browsers) could choose which to save first; both were genuine clicks inside 15 days, so no window is extended and no second attribution can exist. Accepted | Info | accepted |
+| P08-R4 | `/s/<code>` links have no Open Graph preview (single-page app; P18) — chat apps show the generic site card | Low | P08 next |
+| P08-R5 | Visit and banner counts are approximate (one per browser per day; bots filtered by user agent only). Inflating them has no money effect (clicks never earn) | Info | accepted |
+| P08-R6 | Retention of `hg_link_visits` / `campaign_events` not set (anonymous; no IP, account or device id) | Low | owner (OD-P08-03) |
+| P08-R7 | Thirteen new indexes (`marketing_campaigns_*`, `hg_links_*`, `customer_attributions_one_active`, `customer_attributions_customer_until`, `coupon_redemptions_campaign_hold`, `hg_link_visits_code`, `campaign_events_campaign_kind`, `orders_marketing_*`, `marketing_consents_subject_at`) are created by the existing index migration (`db_indexes.apply`) at deployment. Until then link creation, campaign creation / approval and SAVING an attribution fail closed (503, `money_guard` areas `attribution`, `marketing`); an order that would save a new attribution is refused (503) like any money write, other orders are unaffected | Info | deployment (P1-01 runbook) |
+| P08-R8 | Campaign "attributed orders" = orders placed in the same browser within 7 days of tapping a live campaign's banner (reporting only, labelled; not causation) | Info | accepted |
+| P08-R9 | The claims filter on campaign text is an interim phrase list; the approved claims policy is OD-M8 + legal review | Low | owner (OD-M8) |
+| P08-R10 | One tracked link per HomeGenie and product (per the brief), so the share channel is not known (P13); per-channel links would be a separate change | Low | P08 next |
+| P08-R11 | Promotional messages are in-app only (Offers inbox for opted-in customers); e-mail / SMS / WhatsApp marketing needs the P04 consent store and OD-M5 | Info | P04 / phase 3 |
+| P08-R12 | A link revoked by an admin stays revoked for that HomeGenie and product (no un-revoke screen) | Low | P08 next |
+| P08-R13 | New Studio, Offers and Marketing-studio page text is English only (navigation labels are translated to Hindi) | Low | P08 next |
+| P08-R14 | `orders.marketing.campaign_id` is accepted only for a campaign live at order time; a paused or ended campaign's later orders are not counted | Info | accepted |
 | P03F-S2 | Storage quota abuse: 60 × 5 MB uploads per hour per account, superseded photos never cleaned (with V6-R-L1) | Low | P05 |
 | P03F-S4 | Referral-code generation retired only in the UI: `POST/DELETE /admin/referral-codes` still callable by every admin role | Low | owner (see V6-Q) |
 | P03F-S5 | Emergent provider worst case (init + put + retry) can exceed Vercel's 60 s limit; one overall deadline needed | Low | P05 |
@@ -436,33 +454,42 @@ carrying a programme are included (they have remaining work).
 | O16 | D-18 billing address | Blocked by owner decision | P3 |
 | O19 | GST-compliant tax invoices per seller, e-commerce operator TCS (ASSUMPTION: required under Indian GST for marketplace operators) | Not implemented | P1 |
 
-### P08 — 23 items
+### P08 — 18 items (updated 2026-12-08 after Programme 08; P27 implemented later that day under OD-P08-01)
 
 | ID | Capability | Current status | Remaining work · priority |
 |---|---|---|---|
-| B9 | Referral page | Implemented, verification incomplete | only a live-server suite touches it; 'Shop with me' copy on a sponsor link (B-034) · P2 |
 | M9 | HomeGenie performance reports | Not implemented | B12 · P3 |
 | M10 | Product / funnel analytics (views, conversion) | Not implemented | · P3 |
-| P1 | M1 Product sharing & attribution links (server-issued short links /s/<code>, link id + channel, signed) | Partially implemented | server links, link ids, channel, Open Graph landing; preserve last-click rule (OD-M6) · P08 |
-| P2 | M2 WhatsApp product sharing (member's own WhatsApp, wa.me, one-to-one) | Not implemented | product-level WhatsApp share with approved caption · P08 |
 | P3 | M3 WhatsApp campaign tools (member-side, no bulk send) | Not implemented | campaign kits; never automated sending · P08 phase 2 |
-| P4 | M4 Instagram & Facebook sharing | Not implemented | share sheet incl. Facebook sharer; IG via Web Share with poster · P08 |
-| P5 | M5 Other social channels (X, Telegram, SMS, e-mail, Pinterest, LinkedIn) | Not implemented | share targets · P08 |
+| P5 | M5 Other social channels (X, Telegram, SMS, e-mail, Pinterest, LinkedIn) | Partially implemented | device share sheet only; dedicated buttons · P3 |
 | P6 | M6 AI-assisted captions / descriptions | Blocked by owner decision | OD-M4 provider and budget; MVP uses approved templates only · P08 phase 2 |
 | P7 | M7 Hashtag suggestions (curated sets) | Not implemented | curated hashtag sets · P08 |
-| P8 | M8 Promotional creatives / posters with QR (client-side; price stamped) | Not implemented | poster generator; price display needs OD-M3 · P08 |
-| P9 | M9 Festival / seasonal campaigns | Not implemented | campaign packs · P08 phase 2 |
+| P8 | M8 Promotional creatives / posters with QR (client-side; price stamped) | Partially implemented | QR done; posters need OD-M3 · P2 |
+| P9 | M9 Festival / seasonal campaigns | Partially implemented | admin campaigns done; festival packs / member kits · P2 |
 | P10 | M10 Personal campaign calendar (in-app reminders only) | Not implemented | calendar · P08 phase 2 |
 | P11 | M11 Saved templates (platform-approved and personal) | Not implemented | template store + two-person approval · P08 |
-| P12 | M12 Click & conversion tracking (first-party only, no fabricated reach) | Partially implemented | link click recording and click→order conversion · P08 |
 | P13 | M13 Marketing-source (channel) attribution | Not implemented | orders.marketing snapshot, share_link_code · P08 |
 | P14 | M14 Customer enquiries & consent-based lead tracking (DPDP) | Not implemented | consent capture, retention rule, privacy notice update · P08 phase 2 |
-| P15 | M15 Marketing performance dashboard | Partially implemented | channel / campaign views · P08 |
 | P16 | M16 Future: official WhatsApp Business Platform (Cloud API), opted-in templates only | Blocked by external integration | OD-M5 credit rule; opt-in store · P08 phase 3 |
 | P17 | M17 Future: Meta Graph API publishing for members' own accounts | Blocked by external integration | only if demand proven · P08 phase 3 |
 | P18 | Link previews (Open Graph tags / landing) for shared products | Not implemented | server-rendered or prerendered preview landing · P08 |
 | P19 | Product pages viewable without login for link recipients | Blocked by owner decision | OD-M1 · P08 |
-| P20 | Marketing compliance guard-rails (banned earnings / recruitment / health-claim phrases; claims policy) | Not implemented | policy text OD-M8 + legal input · P08 |
+| P20 | Marketing compliance guard-rails (banned earnings / recruitment / health-claim phrases; claims policy) | Partially implemented | interim phrase filter on campaigns; policy text OD-M8 + legal · P1 |
+| P25 | Coupon redemption at checkout | Blocked by owner decision | OD-P08-02 (a)–(f) ⚠ — ownership / single-use / ledger done; checkout refused (409) · P1 |
+| P27 | First-valid attribution with account persistence and repeat purchases | Implemented (uncommitted) | OD-P08-01 approved 2026-12-08: 15 days from opening the link · P1 |
+
+### Product alignment (2026-12-10 work order) — 8 items
+
+| ID | Capability | Current status | Remaining work · priority |
+|---|---|---|---|
+| AL-R1 | Earnings model: who earns 30 % and 10 % | Blocked by owner decision | OD-ALIGN-01 ⚠ — the work order (30 % own-purchase benefit, 10 % to the link sharer) differs from the code (30 % to the link sharer, 10 % to the sponsor, nothing on own purchases); then O20 direct-selling legal review · P0 |
+| AL-R2 | Legacy pending team commission | Held (never released; refunds still reverse) | OD-ALIGN-03 — release, cancel with an audited reversal, or keep held; then a one-off, reviewed action · P1 |
+| AL-R3 | Customer account → HomeGenie | Not implemented | OD-ALIGN-04; a conversion flow (sponsor, KYC, activation) if approved · P2 |
+| AL-R4 | Referral winner wording vs OD-P08-01 | Implemented as OD-P08-01 | OD-ALIGN-05 confirmation of cases (A) and (B) · P1 |
+| AL-R5 | Rewards catalogue and redemption | Blocked by owner decision | OD-ALIGN-06; then catalogue, exactly-once points deduction, fulfilment controls, tax · P2 |
+| AL-R6 | Milestone labels and thresholds | Implemented (badges, recognition only) | OD-ALIGN-07 confirmation · P3 |
+| AL-R7 | Vendor-proposed, vendor-funded promotions with admin approval | Not implemented | needs OD-P08-02 (a) / (c) economics; proposal → admin review → campaign; admin may not alter an approved vendor scheme financially · P2 |
+| AL-R8 | Coupon refund give-back on PARTIAL refunds; GST of discounts; vendor settlement | Blocked by owner decision | OD-P08-02 (a), (c), (d), partial refunds; coupon checkout stays disabled · P1 |
 
 ### Owner / legal (gates launch) — 7 items
 

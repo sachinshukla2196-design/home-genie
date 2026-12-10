@@ -20,6 +20,7 @@ os.environ.pop("ADMIN_EMAIL", None)
 
 from fastapi.testclient import TestClient  # noqa: E402
 import server  # noqa: E402
+from homegenie_sharing import issue_token  # noqa: E402  (OD-P08-01: orders carry a signed referral token)
 import db_indexes  # noqa: E402
 import shop_routes  # noqa: E402
 import money_migration as mm  # noqa: E402
@@ -117,7 +118,7 @@ def _product(c, sku, price, stock=100):
 def _order(c, pid, qty, method="online", seller="HGSEL"):
     body = {"items": [{"product_id": pid, "quantity": qty}], "address": ADDR, "payment_method": method}
     if seller:
-        body["seller_ref"] = seller
+        body["attribution_token"] = issue_token(ref=seller)
     r = c.post("/api/orders", json=body, headers=_hdr(S["cust"]["id"]))
     assert r.status_code == 200, r.text
     return r.json()
@@ -156,16 +157,16 @@ def test_totals_are_never_off_by_a_paisa_across_many_prices_and_quantities(c):
 
 def test_commissions_are_exact_paise_and_wallets_hold_them_exactly(c):
     p = _product(c, "M-2", 33.33)
-    o = _order(c, p["id"], 3)                                  # 99.99 incl. GST -> pre-GST base 95.23 -> 30% / 10% / 5%
+    o = _order(c, p["id"], 3)                                  # 99.99 incl. GST -> pre-GST base 95.23 -> 30% / 10% (team retired)
     _pay(c, o)
     rows = {r["type"]: r for r in c.portal.call(lambda: db.commissions.find({"order_id": o["id"]}).to_list(10))}
     assert rows["COMMISSION_DIRECT"]["amount_paise"] == 2857 and rows["COMMISSION_REFERRAL"]["amount_paise"] == 952
-    assert rows["COMMISSION_TEAM"]["amount_paise"] == 476
+    assert "COMMISSION_TEAM" not in rows and set(rows) == {"COMMISSION_DIRECT", "COMMISSION_REFERRAL"}   # retired 2026-12-10
     assert rows["COMMISSION_DIRECT"]["amount"] == 28.57 and rows["COMMISSION_DIRECT"]["base_paise"] == 9523
     w = c.portal.call(lambda: db.wallets.find_one({"user_id": S["seller"]["id"]}))
     assert w["pending_balance_paise"] == 2857 and w["pending_balance"] == 28.57
-    # paise arithmetic is exact: the three credits plus the platform remainder cannot exceed what the rules say
-    assert 3000 + 1000 + 500 == 4500                              # direct + referral + team, exactly
+    # paise arithmetic is exact: the two credits plus the platform remainder cannot exceed what the rules say
+    assert 3000 + 1000 == 4000                                    # direct + referral, exactly
 
 
 # ============================================================ wallets
@@ -228,11 +229,12 @@ def test_withdrawal_is_checked_in_exact_paise(c):
 def test_partial_and_final_refunds_claw_back_exactly_what_was_credited(c):
     p = _product(c, "M-3", 33.33)
     pend = lambda uid: c.portal.call(lambda: db.wallets.find_one({"user_id": uid}) or {"pending_balance_paise": 0})["pending_balance_paise"]
-    start = {u["id"]: pend(u["id"]) for u in (S["seller"], S["ref"], S["team"])}     # wallets already hold earlier tests' credits
+    start = {u["id"]: pend(u["id"]) for u in (S["seller"], S["ref"])}     # wallets already hold earlier tests' credits (team: retired, none)
     o = _order(c, p["id"], 3)                                  # total 104.99, base 99.99
     _pay(c, o)
     credited = {r["user_id"]: r["amount_paise"] for r in c.portal.call(lambda: db.commissions.find({"order_id": o["id"]}).to_list(10))}
-    assert sum(credited.values()) == 2857 + 952 + 476             # 30/10/5 % of the pre-GST base 95.23
+    assert sum(credited.values()) == 2857 + 952                   # 30/10 % of the pre-GST base 95.23 (team retired)
+    assert S["team"]["id"] not in credited
     refunded = 0
     for ref, amt in (("R1", 10.0), ("R2", 33.33), ("R3", 0.01), ("R4", None)):    # last one closes the order
         res = c.portal.call(lambda ref=ref, amt=amt: shop_routes.reverse_order_financials(o["id"], {"id": S["admin"]["id"]}, None, amt, ref, "t"))

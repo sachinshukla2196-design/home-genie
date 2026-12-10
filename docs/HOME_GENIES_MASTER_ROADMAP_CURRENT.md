@@ -21,9 +21,9 @@ defects, verification gaps). Historical evidence: all Programme 00 documents, `P
 | 05 | Operations and observability | not started (parts may run in parallel with 03 / 04) | 31 | P0-09 hosting choices; staging environment |
 | 06 | Vendor completeness | not started | 33 | D-04, D-15, D-16, D-17, D-19, P1-06 |
 | 07 | Tax and invoicing | not started | 7 | tax adviser: D-09, D-15, L-02; P06 HSN data |
-| 08 | Marketing Studio (full scope, §4) | design complete, not built | 23 | B-034 fixed; OD-M1, OD-M3, OD-M6, OD-M8 (MVP); P04 consent store for leads |
+| 08 | Admin Marketing Studio + HomeGenie product sharing and earnings (§4) | **Engineering complete for the policy-independent scope — awaiting review and commit approval** (2026-12-08, uncommitted; `HOME_GENIES_PROGRAMME_08_REPORT.md`); OD-P08-01 approved and implemented (first valid link, 15 days); coupon checkout still blocked by OD-P08-02 (a)–(f) | 18 | OD-P08-02 ⚠ (financial / tax items); OD-M1, OD-M3, OD-M8, OD-P08-03, OD-P08-04; P04 consent store for leads |
 | — | Owner / legal items gating launch | open | 7 | D-01, D-05, D-06 (O7), D-12, D-14, L-03 (O20), legal text (O1) |
-| — | Unscheduled (not in any programme yet) | owner to prioritise | 8 | promotions / coupons, shipping charges / serviceability, recently-viewed sync, server cart, leaderboard tests, badge UI, HomeGenie performance reports |
+| — | Unscheduled (not in any programme yet) | owner to prioritise | 8 | promotions / coupons (configuration done in P08; checkout = OD-P08-02), shipping charges / serviceability, recently-viewed sync, server cart, leaderboard tests, badge UI, HomeGenie performance reports |
 
 **Why the sequence is kept.** The evidence still supports the Programme 00 order: identity and personal-data exposure (P02) are the
 largest remaining risk classes after money integrity; finance governance (P03) depends on P02's role and masking work and on owner money
@@ -106,7 +106,7 @@ assessment. Nothing below is deployed. Hard deployment gate for everything: **P1
 | 05 | **Not started** | health, readiness, logging, monitoring, alerts, jobs, recovery workers, dashboards, runbooks, backup / restore, incidents, performance | — (P03 added reconciliation UI and system-integrity API used by ops) | P05 audit + build | hosting choices P0-09; staging | decisions | P0-09 | no alerting on failed repair jobs | — | runbook P1-01 only | P1-01 | can start in parallel after 03-F |
 | 06 | **Not started** (V6-02 state / city, V6-03 staff permission checklist fixed in 03-E as corrections only) | vendor lifecycle end to end | — | P06 audit + build | D-04, D-15, D-16, D-17, D-19, P1-06 | decisions | as listed | staff permission escalation (V6-03 enforced server-side) | — | vendor audits exist | P1-01 | P06 audit after P04 |
 | 07 | **Not started** | tax, invoices, credit / debit notes, refund documents, exports | — | P07 audit (qualified tax adviser) + build | D-09, D-15, L-02; P06 HSN data | tax adviser | D-09, D-15, L-02 | — | — | — | P1-01 | questions to a tax adviser |
-| 08 | **Planned** (design complete, not built) | Marketing Studio (full scope §4) | design | build MVP → phases | OD-M1, OD-M3, OD-M6, OD-M8; P04 consent store | decisions | OD-M1…M8 | consent, abuse, promotional liability | — | design doc | P1-01 | owner answers OD-M MVP set |
+| 08 | **Engineering complete for the policy-independent scope + OD-P08-01 — awaiting review and commit approval** (2026-12-08, uncommitted; not "Complete": OD-P08-02 (a)–(f) block coupon checkout, P25) | Admin campaigns / banners / promotional messages / coupons with approval before publish; HomeGenie catalogue, tracked links, QR, share actions, visit tracking, earnings; invite link separated (B-034) | `HOME_GENIES_PROGRAMME_08_REPORT.md` | owner review; decisions | OD-P08-02 ⚠ (coupon funding, commission / settlement base, GST, refunds) | decisions | OD-P08-01…04, OD-M1, OD-M3, OD-M8 | consent, abuse, promotional liability, attribution disputes | — | report + matrix P1–P30 | P1-01 (13 new indexes) | owner + tax adviser answer OD-P08-02 (a)–(f) |
 
 ## 2. Overall progress (from the current matrix, 303 rows)
 | Measure | Value |
@@ -116,7 +116,7 @@ assessment. Nothing below is deployed. Hard deployment gate for everything: **P1
 | Engineering-actionable rows (excluding owner-blocked 36, integration-blocked 20, deprecated 8) | 239; verified 139 = **58.2 %** |
 | Partially implemented | 18 |
 | Backend complete, frontend incomplete | 15 |
-| Not implemented | 41 (13 of them Marketing Studio) |
+| Not implemented | 35 (7 of them Marketing Studio) — 2026-12-08 after Programme 08 (matrix now 313 rows; 153 implemented and verified) |
 | Owner decisions open | 49 (26 block launch; P1-01 blocks deploying Programme 01; W6-01 added by W6, non-blocking; W5-01 added by W5, conditional) |
 These figures count capabilities, not effort; they rely on historical test runs (Programme 01, 2026-11-23: 71 suites, 1,449 passed;
 live 96 passed, 6 skipped) — not re-run for this audit.
@@ -129,13 +129,17 @@ P02 (roles, masking, identity) ──► P03 (gateway P0-01, two-person scope P0
 P03 refund execution ──► P04 refund messages; P0-08 provider; L-01 grievance mechanism
 P0-09 hosting ──► P05 backups / monitoring / alerting / staging (can overlap P03–P04)
 D-04 ──► P06 delivery proof; D-15 ──► P06 HSN ──► P07 invoicing (L-02, D-09)
-B-034 + OD-M1/M3/M6/M8 ──► P08 MVP; P04 consent store ──► P08 leads; OD-M4 ──► AI captions; OD-M5 + Meta approval ──► WhatsApp API
+B-034 + OD-M1/M3/M8 ──► P08 MVP (OD-M6 superseded by OD-P08-01); P04 consent store ──► P08 leads; OD-M4 ──► AI captions; OD-M5 + Meta approval ──► WhatsApp API
 ```
 
 ## 4. Marketing Studio — full retained scope (Programme 08)
-Not reduced to a share button. Design: `HOME_GENIE_MARKETING_STUDIO_ARCHITECTURE.md`; matrix module P (P1–P20).
-- **Sharing and attribution:** server-issued product links (`/s/<code>`) preserving the existing last-click HomeGenie attribution, link
-  id and channel (M1); WhatsApp one-to-one sharing from the member's own WhatsApp (M2) and member-side campaign kits without bulk sending
+Not reduced to a share button. Design: `HOME_GENIE_MARKETING_STUDIO_ARCHITECTURE.md`; matrix module P (P1–P30).
+**Programme 08 (2026-12-08, uncommitted):** built the admin Marketing Studio (P21–P26) and the HomeGenie sharing and earnings panel (P1, P2, P4,
+P12, P15, P28–P30); see `HOME_GENIES_PROGRAMME_08_REPORT.md`. Later that day the owner approved OD-P08-01: the FIRST valid
+HomeGenie link wins for 15 days from when it was opened, saved to the account (P27, implemented); coupon ownership is admin-only and
+coupon checkout (P25) stays disabled until OD-P08-02 (a)–(f) are answered.
+- **Sharing and attribution:** server-issued product links (`/s/<code>`) with first-valid HomeGenie attribution for 15 days (OD-P08-01),
+  link id and channel (M1); WhatsApp one-to-one sharing from the member's own WhatsApp (M2) and member-side campaign kits without bulk sending
   (M3); Instagram / Facebook (M4) and other channels (M5); link previews (P18); product pages for link recipients (P19, OD-M1).
 - **Content:** AI-assisted captions (M6, OD-M4) and curated hashtags (M7); posters and QR creatives with current, date-stamped prices
   (M8, OD-M3); saved and approved templates (M11, OD-M8); compliance guard-rails — no earnings / recruitment / health-cure claims (P20).

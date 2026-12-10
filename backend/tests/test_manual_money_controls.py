@@ -60,7 +60,8 @@ def _run(c, fn):
 
 
 def _commissioned_order(c, method="online", proven=True):
-    """A paid order whose three commissions were created by the real distribution code, then aged past the return window."""
+    """A paid order whose two commissions (direct + referral; team is retired) were created by the real distribution code, then aged
+    past the return window."""
     oid = new_id()
     o = {"id": oid, "order_number": "MM-" + oid[:6].upper(), "user_id": S["buyer"], "seller_user_id": S["seller"],
          "payment_method": method, "payment_status": "paid", "status": "delivered", "subtotal": 1000.0, "subtotal_paise": 100000,
@@ -71,7 +72,8 @@ def _commissioned_order(c, method="online", proven=True):
                                "recorded_by": "x", "verified_by_system": False}
     _run(c, lambda: db.orders.insert_one(dict(o)))
     buyer = _run(c, lambda: db.users.find_one({"id": S["buyer"]}, {"_id": 0}))
-    assert _run(c, lambda: distribute_sale_commissions(o, buyer))["credited"] == 3
+    assert _run(c, lambda: distribute_sale_commissions(o, buyer))["credited"] == 2
+    assert _run(c, lambda: db.commissions.count_documents({"order_id": oid, "user_id": S["team"]})) == 0   # team commission retired
     _run(c, lambda: db.commissions.update_many({"order_id": oid}, {"$set": {"created_at": OLD}}))
     _run(c, lambda: db.orders.update_one({"id": oid}, {"$set": {"status": "delivered", "delivered_at": OLD}}))   # decision 2
     return oid
@@ -265,7 +267,7 @@ def test_a_held_commission_is_still_clawed_back_by_a_refund_and_cannot_release_t
     d = _direct(c, oid)
     _hold(c, "finance", d["id"])
     pend0, _ = _wallet(c, d["user_id"])
-    assert _refund(c, oid, 105.0)["reversed"] == 3                                               # 10% of the order
+    assert _refund(c, oid, 105.0)["reversed"] == 2                                               # 10% of the order
     after = _direct(c, oid)
     assert after["status"] == "PARTIALLY_REVERSED" and after["reversed_paise"] == 3000
     assert round(pend0 - _wallet(c, d["user_id"])[0], 2) == 30.0
@@ -280,7 +282,7 @@ def test_a_legacy_held_status_record_is_clawed_back_and_cannot_bypass_any_condit
     _run(c, lambda: db.orders.update_one({"id": oid}, {"$set": {"payment_status": "cod_discrepancy"}}))
     assert _release(c, "finance", d["id"]).status_code == 409 and _released_rows(c, d["id"]) == 0
     _run(c, lambda: db.orders.update_one({"id": oid}, {"$set": {"payment_status": "paid"}}))
-    assert _refund(c, oid, 105.0)["reversed"] == 3
+    assert _refund(c, oid, 105.0)["reversed"] == 2
     assert _direct(c, oid)["reversed_paise"] == 3000
 
 

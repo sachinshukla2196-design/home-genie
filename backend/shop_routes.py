@@ -139,7 +139,16 @@ class CreateOrder(BaseModel):
     items: List[OrderItemIn]
     address: Optional[AddressIn] = None
     address_id: Optional[str] = None    # Batch 13: a saved address (copied into the order as a snapshot)
-    seller_ref: Optional[str] = None   # HomeGenie code from a share link (?ref=)
+    # OD-P08-01: the signed referral token this browser holds (issued when a valid HomeGenie link was opened). Bare codes
+    # (`seller_ref` / `share_link_code` from older app versions) are accepted but IGNORED: their click time is unknown.
+    attribution_token: Optional[str] = Field(default=None, max_length=512)
+    seller_ref: Optional[str] = None
+    share_link_code: Optional[str] = None
+    campaign_ref: Optional[str] = None      # Programme 08: the live campaign banner last tapped in this browser (reporting only)
+    # OD-P08-02: coupons cannot be used at checkout yet. A coupon sent with an order is REFUSED (never silently dropped), so a
+    # customer is never charged believing a discount was applied.
+    coupon_code: Optional[str] = Field(default=None, max_length=40)
+    coupon_codes: Optional[List[str]] = Field(default=None, max_length=5)
     payment_method: str = "online"     # "online" | "cod"
 
 
@@ -147,6 +156,11 @@ class CreateOrder(BaseModel):
 async def create_order(body: CreateOrder, request: Request, user: dict = Depends(get_current_user)):
     if not body.items:
         raise HTTPException(status_code=400, detail="Your cart is empty.")
+    if (body.coupon_code or "").strip() or any((c or "").strip() for c in (body.coupon_codes or [])):
+        from marketing_studio import COUPON_CHECKOUT_ENABLED, REDEMPTION_NOTE
+        if not COUPON_CHECKOUT_ENABLED:
+            raise HTTPException(status_code=409, detail="Coupons cannot be used at checkout yet, so no order was placed. Remove the "
+                                                        "coupon to order at the normal price. " + REDEMPTION_NOTE)
     from money_guard import ensure as _money_guard          # Programme 01 (B-004): fail closed without the unique indexes
     await _money_guard("orders", "stock")
     # Programme 01 (B-006): protection BEFORE anything is reserved - one order per identical submission, then the per-account
@@ -229,14 +243,16 @@ async def _create_order(body: CreateOrder, request: Request, user: dict):
         raise HTTPException(status_code=400, detail="Cash on delivery is not available right now.")
     cod_fee_p = to_paise(settings.get("cod_fee", 0.0)) if cod else 0
 
-    # Attribute the sale to the HomeGenie whose share link was used (if any).
-    seller_user_id, seller_did = None, None
-    ref = (body.seller_ref or "").strip().upper()
-    if ref:
-        # only an active HomeGenie (distributor, green) can be a commission-earning seller; other share codes attribute nothing
-        seller = await db.users.find_one({"distributor_id": ref, "role": "distributor", "status": "green"}, {"_id": 0})
-        if seller and seller["id"] != user["id"]:
-            seller_user_id, seller_did = seller["id"], seller.get("distributor_id")
+    # Attribute the sale to a HomeGenie under OD-P08-01 (homegenie_sharing.resolve_order_attribution): the customer's first valid
+    # referral, for orders placed within 15 days of opening the link, only while that HomeGenie is active and is not the buyer.
+    from homegenie_sharing import resolve_order_attribution, bind_order_attribution
+    attribution = await resolve_order_attribution(user, body.attribution_token)
+    seller_user_id, seller_did = attribution["seller_user_id"], attribution["seller_distributor_id"]
+    marketing = dict(attribution["marketing"] or {})
+    from marketing_studio import campaign_ref_for_order
+    campaign_id = await campaign_ref_for_order(body.campaign_ref)
+    if campaign_id:
+        marketing["campaign_id"] = campaign_id
 
     gst_p = gst_sum_p
     total_paise = inclusive_p + cod_fee_p        # GST is already inside the prices; it is shown, never added on top
@@ -259,6 +275,7 @@ async def _create_order(body: CreateOrder, request: Request, user: dict):
         "address": address,
         "seller_user_id": seller_user_id,
         "seller_distributor_id": seller_did,
+        **({"marketing": marketing} if marketing else {}),
         "payment_method": "cod" if cod else "online",
         "cod_fee": cod_fee, "cod_fee_paise": cod_fee_p,
         # pending, payment_pending, confirmed, paid, processing, packed, shipped, delivered, cancelled, refunded
@@ -292,6 +309,7 @@ async def _create_order(body: CreateOrder, request: Request, user: dict):
         await abandon_reservation(oid)      # never leave stock reserved for an order that was not saved
         raise
     await mark_reserve_bound(oid)
+    await bind_order_attribution(order, attribution["bind"])     # lists the order on its attribution record (audit trail)
     if cod:    # COD orders are actionable at once; online orders notify the vendor when payment is confirmed
         from core import notify_order_vendors
         await notify_order_vendors(order, "New order", f"New order {order_number}: please accept and pack it.")
@@ -933,16 +951,14 @@ async def _process_paid_order(session_id: str, request: Request = None):
             return  # no commission / no invoice for an order that cannot be fulfilled
         # the revived order gets its invoice inside the shared completion (only when missing)
 
-    # Programme 01 (B-003): vendor sales, the invoice, the HomeGenie commission plan (30% direct / 10% referral / 5% team,
+    # Programme 01 (B-003): vendor sales, the invoice, the HomeGenie commission plan (30% direct / 10% referral; team retired 2026-12-10,
     # credited as PENDING and released after the return window by the points cron) and the one-time notifications are all
     # done by ONE idempotent step shared by every payment path; a crash here is finished by a retry or the repair sweep.
     await complete_paid_order(order["id"], request, source=source)
 
 
-# Positional TEAM SALES commission matrix (FINAL, locked). Position 1 = buyer's IMMEDIATE sponsor.
-# S = product subtotal EXCLUDING GST. Company direct share = 30% of S. Commission POOL = 70% of S.
-# Position rates apply to the POOL (45% of pool paid out; the other 55% of pool stays with company).
-# GD 0 | BD 15 | AD 5 | CD 5 | PD 5 | MD 5 | RD 4 | DD 3 | MDD 3  =>  45% of pool
+# (A "positional team sales commission matrix" comment that stood here described a multi-level plan that was never implemented in
+#  code. It was removed on 2026-12-10: there is no team / downline commission of any kind - see commission.py.)
 @router.get("/payments/status/{session_id}")
 async def payment_status(session_id: str, request: Request):
     tx = await db.payment_transactions.find_one({"session_id": session_id}, {"_id": 0})

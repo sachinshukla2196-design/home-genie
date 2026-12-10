@@ -5,7 +5,7 @@ import { SectionCard } from "@/components/PageHeader";
 import { API, apiError } from "@/lib/api";
 
 const rupees = (p) => `₹${(Number(p || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const TYPE = { COMMISSION_DIRECT: "Direct sale", COMMISSION_REFERRAL: "Referral", COMMISSION_TEAM: "Team" };
+const TYPE = { COMMISSION_DIRECT: "Direct sale", COMMISSION_REFERRAL: "Referral", COMMISSION_TEAM: "Team (retired, earlier record)" };
 const HOLD = {
   not_delivered: "Waiting for delivery", return_window_open: "Return window still open", open_return_or_refund: "Return or refund in progress",
   cancelled: "Order cancelled", refund_due: "Refund pending on the order", duplicate_payment_refund_due: "Payment issue being resolved",

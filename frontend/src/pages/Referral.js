@@ -29,7 +29,7 @@ export default function Referral() {
     setCopied(true); setTimeout(() => setCopied(false), 1600);
   };
   const isGreen = user?.status === "green";
-  const msg = encodeURIComponent(`Shop with me on HOME GENIES — useful products for your home and family: ${link}`);
+  const msg = encodeURIComponent(`You are invited to register on HOME GENIES: ${link}`);   // B-034: an invitation, not a shopping link
   const shareCls = "hg-tile inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-sm font-medium text-ink ring-1 ring-transparent transition-colors hover:ring-hg-lavender/30";
 
   return (
@@ -68,7 +68,7 @@ export default function Referral() {
               </div>
               <div className="mt-5 flex flex-wrap gap-2">
                 <motion.a {...pressable} href={`https://wa.me/?text=${msg}`} target="_blank" rel="noreferrer" className={shareCls} data-testid="share-whatsapp"><MessageCircle size={16} className="text-hg-success" /> WhatsApp</motion.a>
-                <motion.a {...pressable} href={`mailto:?subject=Shop with me on HOME GENIES&body=${msg}`} className={shareCls} data-testid="share-email"><Mail size={16} className="text-hg-lavender" /> Email</motion.a>
+                <motion.a {...pressable} href={`mailto:?subject=${encodeURIComponent("Invitation to HOME GENIES")}&body=${msg}`} className={shareCls} data-testid="share-email"><Mail size={16} className="text-hg-lavender" /> Email</motion.a>
                 <motion.a {...pressable} href={`sms:?body=${msg}`} className={shareCls} data-testid="share-sms"><Share2 size={16} className="text-hg-pink" /> SMS</motion.a>
               </div>
             </div>

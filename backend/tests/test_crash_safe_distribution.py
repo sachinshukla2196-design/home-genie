@@ -2,10 +2,11 @@
 
 A simulated crash raises SimulatedCrash at a chosen step. Everything written before the step stays in the database, as
 after a real process crash (there are no transactions to roll back). Each scenario then retries and verifies: exactly
-three commission records, one ledger row per operation key, exact wallet aggregates, the order flag, and reconciliation.
+two commission records, one ledger row per operation key, exact wallet aggregates, the order flag, and reconciliation.
 
-Expected amounts on a Rs 1000 subtotal: direct 30% = 30000 paise to the seller, referral 10% = 10000 to the referrer,
-team 5% = 5000 to the team member (all PENDING).
+Expected amounts on a Rs 1000 subtotal: direct 30% = 30000 paise to the seller, referral 10% = 10000 to the referrer (both
+PENDING). Team commission was retired on 2026-12-10: the team member (one more level up) gets NOTHING, which every scenario
+checks explicitly.
 
 In-process, THROWAWAY database (dropped at the end); needs MONGO_URL in the environment.
 Run this file in its own pytest process: `pytest tests/test_crash_safe_distribution.py -n 0`.
@@ -32,8 +33,16 @@ from core import db, hash_password, now_iso, new_id, get_settings  # noqa: E402
 
 FUTURE = datetime.now(timezone.utc) + timedelta(days=30)
 SUBTOTAL_P = 100000
-EXPECTED = {"direct": 30000, "referral": 10000, "team": 5000}
-TYPES = {"direct": "COMMISSION_DIRECT", "referral": "COMMISSION_REFERRAL", "team": "COMMISSION_TEAM"}
+EXPECTED = {"direct": 30000, "referral": 10000}
+TYPES = {"direct": "COMMISSION_DIRECT", "referral": "COMMISSION_REFERRAL"}      # no COMMISSION_TEAM: retired 2026-12-10
+
+
+def _no_team_money(c, t, order):
+    """The retired team position: no record, no ledger row, no balance of any kind."""
+    assert _run(c, lambda: db.commissions.count_documents({"order_id": order["id"], "type": "COMMISSION_TEAM"})) == 0
+    assert _run(c, lambda: db.commissions.count_documents({"user_id": t["team"]["id"]})) == 0
+    w = _wallet(c, t["team"]["id"]) or {}
+    assert (w.get("pending_balance_paise", 0), w.get("available_balance_paise", 0), w.get("total_earned_paise", 0)) == (0, 0, 0)
 
 
 class SimulatedCrash(Exception):
@@ -120,15 +129,15 @@ def _ledger_count(c, key):
 
 def _assert_complete_and_exact(c, t, order):
     docs = _commission_docs(c, order)
-    assert len(docs) == 3, [d["id"] for d in docs]
+    assert len(docs) == 2, [d["id"] for d in docs]
     assert sorted(d["id"] for d in docs) == sorted(_keys(order).values())           # operation keys are deterministic
     assert all(d["status"] == "PENDING" and (d.get("distribution") or {}).get("applied") for d in docs)
     for who, key in _keys(order).items():
         assert _ledger_count(c, key) == 1, (who, key)                                 # one ledger row per movement
     assert _wallet(c, t["seller"]["id"])["pending_balance_paise"] == EXPECTED["direct"]
     assert _wallet(c, t["referrer"]["id"])["pending_balance_paise"] == EXPECTED["referral"]
-    assert _wallet(c, t["team"]["id"])["pending_balance_paise"] == EXPECTED["team"]
-    for who in ("seller", "referrer", "team"):
+    _no_team_money(c, t, order)
+    for who in ("seller", "referrer"):
         w = _wallet(c, t[who]["id"])
         assert w["available_balance_paise"] == 0 and w["total_earned_paise"] == 0, who   # nothing released by distribution
     assert _run(c, lambda: db.orders.find_one({"id": order["id"]}, {"commissions_paid": 1}))["commissions_paid"] is True
@@ -152,7 +161,7 @@ def test_1_crash_after_the_intent_and_before_any_commission_record(c, monkeypatc
     # the decision is frozen: a referral that later stops being green is still credited, as decided
     _run(c, lambda: db.users.update_one({"id": t["referrer"]["id"]}, {"$set": {"status": "red"}}))
     result = _distribute(c, t, order)
-    assert result["credited"] == 3 and result["complete"] is True
+    assert result["credited"] == 2 and result["complete"] is True
     _assert_complete_and_exact(c, t, order)
 
 
@@ -209,7 +218,7 @@ def test_5_crash_after_some_recipients_are_done_and_before_the_others(c, monkeyp
     assert len(done) == 1 and _ledger_count(c, done[0]["distribution"]["op_key"]) == 1
     monkeypatch.undo()
     result = _distribute(c, t, order)
-    assert result["credited"] == 2                                                   # only the two that were not done
+    assert result["credited"] == 1                                                   # only the one that was not done
     _assert_complete_and_exact(c, t, order)
 
 
@@ -221,7 +230,7 @@ def test_6_concurrent_distribution_jobs_for_the_same_order_credit_once(c):
     async def both():
         return await asyncio.gather(distribute_sale_commissions(order, t["buyer"]), distribute_sale_commissions(order, t["buyer"]))
     results = _run(c, both)
-    assert sum(r["credited"] for r in results) == 3                                  # each movement counted by exactly one job
+    assert sum(r["credited"] for r in results) == 2                                  # each movement counted by exactly one job
     _assert_complete_and_exact(c, t, order)
 
 
@@ -245,7 +254,7 @@ def test_8_retry_when_the_flag_is_already_true_but_distribution_is_incomplete(c,
     _run(c, lambda: db.orders.update_one({"id": order["id"]}, {"$set": {"commissions_paid": True}}))   # the flag set before completion
     monkeypatch.undo()
     result = _distribute(c, t, order)
-    assert result["credited"] == 2 and result["complete"] is True                  # the remaining work is done, not skipped
+    assert result["credited"] == 1 and result["complete"] is True                  # the remaining work is done, not skipped
     _assert_complete_and_exact(c, t, order)
 
 
@@ -292,8 +301,9 @@ def test_a_full_refund_of_a_half_distributed_order_leaves_every_balance_at_zero(
         _distribute(c, t, order)
     monkeypatch.undo()
     _run(c, lambda: shop_routes.reverse_order_financials(order["id"], reference="FULL", refund_amount=None))
-    for who in ("seller", "referrer", "team"):
+    for who in ("seller", "referrer"):
         w = _wallet(c, t[who]["id"])
         assert (w["pending_balance_paise"], w["available_balance_paise"], w["total_earned_paise"]) == (0, 0, 0), who
+    _no_team_money(c, t, order)
     result = _run(c, wallet_reconcile.reconcile)
     assert result["discrepancies"] == [] and result["commission_issues"] == []

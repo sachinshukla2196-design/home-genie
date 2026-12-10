@@ -255,3 +255,32 @@ reconciliation screen → finance roles (mirrors `FINANCE_ROLES`). Notification 
 staff permission adjustments → the vendor owner (or a staff member within their own permissions); owner-only areas never grantable;
 enforced at save and at action time. Admin users actions menu keeps every previous condition. `GET /admin/users` no longer returns photos.
 
+
+## 15. Programme 08 (2026-12-08, uncommitted) — new endpoints, no role added or broadened
+| Endpoint | Allowed | Refused |
+|---|---|---|
+| `GET /api/admin/marketing/campaigns[/{id}]`, `/{id}/preview`, `/{id}/performance`, `POST /{id}/preview-quote`, `GET /admin/marketing/attribution`, `/admin/marketing/links` | every admin role (read) | customers, HomeGenies, vendors (403); anonymous (401) |
+| `POST/PUT /api/admin/marketing/campaigns`, action `submit` / `withdraw` / `publish` / `pause` / `resume` / `end` | super_admin, admin | accounts_admin, support_admin (403) |
+| action `approve` / `reject` — campaign without coupon | super_admin, admin, never the creator / submitter / last editor | others (403) |
+| action `approve` / `reject` — campaign with coupon | super_admin, accounts_admin, never the creator / submitter / last editor | admin, support_admin (403) |
+| `POST /api/admin/marketing/links/{code}/revoke` (reason) | super_admin, admin | accounts_admin, support_admin (403) |
+| `GET /api/homegenie/catalogue`, `/homegenie/links`, `/homegenie/earnings` | role distributor (own data only) | every other role (403) |
+| `POST /api/homegenie/links` | distributor with status green | non-green HomeGenies and every other role (403) |
+| `POST /api/marketing/visit/{code}`, `POST /api/marketing/ref-visit`, `GET /api/promotions/live`, `POST /api/promotions/{id}/event` | public (rate-limited); a referral token is issued only for an active HomeGenie's link and never to its owner | — |
+| `GET /api/admin/marketing/attribution/customers/{id}` (OD-P08-01 history, support and disputes) | every admin role (read) | customers, HomeGenies, vendors (403); anonymous (401) |
+| Coupons (OD-P08-02): create / edit / submit / publish / pause / resume / end = campaign author roles; approve = super_admin, accounts_admin | as above | HomeGenies, customers, vendors: never (403) — they cannot create, edit, approve or extend a coupon. `POST /api/orders` with a coupon: refused for everyone (409) while checkout is disabled |
+| `POST /api/promotions/quote`, `GET /api/promotions/inbox`, `GET/PUT /api/me/marketing-consent`, `POST /api/attribution/claim` | any signed-in user, own data only | anonymous (401) |
+Every admin write is audited (`marketing_campaign_*`, `hg_link_revoked`); saving a referral to an account is audited
+(`customer_attribution_recorded`); consent changes are audited and kept as evidence
+(`marketing_consents`). No endpoint exposes a customer's name, mobile number or e-mail to a HomeGenie.
+
+## 16. Product alignment (2026-12-10, uncommitted) — new endpoints, no role added or broadened
+| Endpoint / action | Allowed | Refused |
+|---|---|---|
+| `POST /api/admin/marketing/campaigns/{id}/sharing` (allow needs a reason; version check; only a published / paused campaign; never a coupon campaign while coupon checkout is disabled) | super_admin, admin | accounts_admin, support_admin and every non-admin (403) |
+| `GET /api/homegenie/promotions` | any signed-in user; items only for an ACTIVE HomeGenie (role distributor, status green) | — (others get an empty list, `can_share: false`) |
+| `GET /api/me/homegenie-activation`, `POST /api/me/homegenie-activation/check` | any signed-in user, own data only, read-only | anonymous (401); no request can change a status — activation stays `POST /api/admin/activations/{id}/approve` (admin, super_admin) |
+| `PUT /api/admin/settings` `commission_team_pct` | finance roles, value 0 only (team commission retired) | any other value (422) |
+| Admin "release now" of a legacy team commission (`PUT /api/admin/commissions/{id}/status`, action release) | nobody (409) until OD-ALIGN-03 | — |
+Sharing changes are audited (`marketing_campaign_allow_sharing` / `marketing_campaign_stop_sharing`) and kept in the campaign history.
+The promotions list carries no money and no personal data.

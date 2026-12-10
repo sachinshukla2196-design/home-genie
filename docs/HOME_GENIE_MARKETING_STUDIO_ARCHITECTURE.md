@@ -1,6 +1,7 @@
 # HOME GENIE Marketing Studio — Architecture (design only)
 
-Status: **design proposal, nothing built.** Based on inspection of `main @ d31cb74`. Companion document:
+Status: **partly built in Programme 08 (2026-12-08, uncommitted)** — see "Programme 08 implementation" at the end and
+`HOME_GENIES_PROGRAMME_08_REPORT.md`. The original design below is kept as written. Based on inspection of `main @ d31cb74`. Companion document:
 `docs/HOME_GENIES_INTEGRATION_REGISTER.md`.
 
 The Marketing Studio helps an active HomeGenie promote **approved HOME GENIES products** and see which of their shares led
@@ -32,6 +33,10 @@ prohibit misleading earnings representations.
 
 ## 1. What exists today (inspected)
 
+> **Superseded attribution rule (2026-12-08).** §1–§2 describe the code as inspected BEFORE Programme 08 (last valid `?ref=` code in
+> the browser, 30 days, one order). The owner replaced that rule with OD-P08-01 — the FIRST valid HomeGenie link wins for 15 days from
+> when it was opened, saved to the account. What is in force now: "Programme 08 implementation" at the end of this document.
+
 | Piece | Location | Behaviour |
 |---|---|---|
 | Product share link | `frontend/src/lib/sellerRef.js` `productShareLink(id, distributorId)` | `https://<origin>/app/products/<id>?ref=HG000123` — the raw member ID in the URL, unsigned, no link id, no channel. |
@@ -40,7 +45,7 @@ prohibit misleading earnings representations.
 | Share button | `pages/ProductDetail.js` | Visible only to `role=distributor`, `status=green`, with a `distributor_id`. Web Share API (`navigator.share({title,url})`), else clipboard copy. No WhatsApp-specific button, no text, no image. |
 | Referral page | `pages/Referral.js` (MemberOnly) | `/register?ref=<id>` sponsor link + QR (`qrcode` lib, chocolate `#3B2417`) + `wa.me/?text=`, `mailto:`, `sms:`. **Copy reads "Shop with me on HOME GENIES"** although the link is a registration/sponsor link — misleading and recruitment-flavoured; fix in MVP (relabel as an invitation, or point "shop with me" at a product/shop link instead). |
 | Server attribution | `backend/shop_routes.py` `create_order` | `seller_ref` upper-cased; accepted only if a user with that `distributor_id` has `role=distributor`, `status=green`, and is not the buyer; stores `orders.seller_user_id`, `orders.seller_distributor_id`. Otherwise the order is unattributed (silently). Indexed `orders_seller_created`. |
-| Commission | `backend/commission.py` | Base = pre-GST subtotal; direct 30 % to the seller, 10 % referral, 5 % team (one level each), only for PAID orders, only to green distributors, never for own purchases; PENDING then released after the return window. |
+| Commission | `backend/commission.py` | Base = pre-GST subtotal; direct 30 % to the seller, 10 % referral (team 5 % RETIRED 2026-12-10), only for PAID orders, only to green distributors, never for own purchases; PENDING then released after the return window. |
 | Metrics | `backend/homegenie_metrics.py` `GET /api/homegenie/metrics`, `/api/homegenie/orders`; UI `components/HomeGeniePerformance.js` on `Dashboard.js` | Attributed orders by `orders.seller_user_id`, IST date ranges (`ist_range`), states (`order_state`), goods value in paise, commission from `commissions`. Defined in `docs/HOMEGENIE_DASHBOARD_METRICS.md`. |
 | Product page access | `App.js` | `/app/products/:id` is inside `ProtectedRoute` → an anonymous recipient must log in/register first. The ref survives because `index.js` captures it on first load. |
 | Link previews | `frontend/public/index.html` | No Open Graph tags; every shared link previews as the generic site ("HOME GENIES — Establish Yourself."), no product image. |
@@ -380,3 +385,18 @@ Note: `backend/vercel.json` already has 2 crons; Vercel plan limits on cron coun
 - Per-user marketing template limits: https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/marketing-templates/per-user-limits/
 - Instagram content publishing (permissions, limits): https://developers.facebook.com/documentation/instagram-platform/content-publishing and https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/content_publishing_limit
 - DPDP Rules 2025 (PIB notification document): https://static.pib.gov.in/WriteReadData/specificdocs/documents/2025/nov/doc20251117695301.pdf ; summary: https://www.azbpartners.com/bank/update-indias-digital-personal-data-protection-framework-comes-into-effect/
+
+---
+
+## Programme 08 implementation (2026-12-08, uncommitted) — what was built and how it differs from this design
+| Design element | Built | Difference / reason |
+|---|---|---|
+| M1 links `/s/<code>` (opaque 10-char base62, server lookup) | `homegenie_sharing.py` `hg_links`; `ShareLanding.js` calls `POST /api/marketing/visit/{code}`, which returns a signed referral token; the browser keeps the FIRST token (`lib/sellerRef.js`; `?ref=` links get theirs from `POST /api/marketing/ref-visit`) | One link per HomeGenie **and product** (the Programme 08 brief), not per channel, so "shared via" (M13) is not known. The landing is the SPA route, not a server-rendered Open Graph page (P18 open). |
+| Attribution | **OD-P08-01 (owner-approved 2026-12-08, in force):** the first valid HomeGenie link wins for `ATTRIBUTION_WINDOW` = 15 days from when it was opened. The server signs the click time into a referral token (HMAC, key derived from `JWT_SECRET`); `POST /api/attribution/claim` (at sign-in) or the first order saves it as the customer's single active `customer_attributions` record (unique index), with `first_valid_at` = click time and `holds_until` = click + 15 days. `resolve_order_attribution` attributes orders placed before `holds_until` while the HomeGenie is active and is not the buyer, and snapshots `orders.marketing` (attribution id, window, link) | Bare codes carry no trustworthy click time, so they are ignored. Persisting never moves the window. An inactive HomeGenie's attribution passes to nobody. After the window, a NEW link opened after it ended starts a new attribution; a link opened during it does not ("superseded"). |
+| M2 / M4 / M5 sharing | `Studio.js`: copy, QR (+ download), WhatsApp `wa.me`, Facebook sharer, Instagram via Web Share (else copy + instruction), "More apps" via Web Share | No success is claimed unless the device share sheet resolves ("passed to the app you chose"); X / Telegram / SMS / e-mail buttons not added. |
+| M12 click tracking | `hg_link_visits`: one record per link per browser per day, key = HMAC-style hash of (secret, day, random browser id); bots by user agent; owner's own visits not counted | No `marketing_daily_stats` aggregation (counts are computed on read); no TTL yet (OD-P08-03). |
+| M15 dashboard | `Studio.js` My links / Earnings from `commissions` (the only source of earnings) | — |
+| Admin | `marketing_studio.py` + `AdminMarketing.js`: campaigns (banner, promotional message, coupon) with maker-checker approval, preview, performance | New in Programme 08 (Workstream A); not in the original module list. Coupons are admin-only (OD-P08-02, approved part), can be single-use, and are configured / quoted only: `COUPON_CHECKOUT_ENABLED = False`, an order with a coupon is refused (409). Usage ledger hold → redeemed / released / expired is ready for when checkout is decided. |
+| Consent | `users.marketing_consent` + `marketing_consents` evidence; Offers inbox separate from notifications | In-app only; nothing is sent. |
+| Referral page copy (risk 7) | Relabelled as an invitation that earns nothing (B-034) | — |
+| Demo | `marketing_demo_products` (separate collection), only with `MARKETING_DEMO_CATALOGUE=1` and no real product | — |

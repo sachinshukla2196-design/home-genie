@@ -32,6 +32,10 @@ import Orders from "@/pages/Orders";
 import OrderDetail from "@/pages/OrderDetail";
 import Wallet from "@/pages/Wallet";
 import Referral from "@/pages/Referral";
+import Studio from "@/pages/Studio";
+import Learn from "@/pages/Learn";
+import ShareLanding from "@/pages/ShareLanding";
+import AdminMarketing from "@/pages/admin/AdminMarketing";
 import Notifications from "@/pages/Notifications";
 import Profile from "@/pages/Profile";
 import Rewards from "@/pages/Rewards";
@@ -141,6 +145,7 @@ function AppRoutes() {
                 <Route path="/login-otp" element={<LoginOtp />} />
                 <Route path="/forgot" element={<ForgotPassword />} />
                 <Route path="/legal/:slug" element={<Legal />} />
+                <Route path="/s/:code" element={<ShareLanding />} />
                 <Route path="/payment/success" element={<ProtectedRoute><PaymentSuccess /></ProtectedRoute>} />
                 <Route path="/payment/cancel" element={<ProtectedRoute><PaymentCancel /></ProtectedRoute>} />
 
@@ -158,10 +163,12 @@ function AppRoutes() {
                   <Route path="withdrawals" element={<MemberOnly><Withdrawals /></MemberOnly>} />
                   <Route path="kyc" element={<MemberOnly><Kyc /></MemberOnly>} />
                   <Route path="referral" element={<MemberOnly><Referral /></MemberOnly>} />
+                  <Route path="studio" element={<MemberOnly><Studio /></MemberOnly>} />
                   <Route path="wishlist" element={<Wishlist />} />
                   <Route path="addresses" element={<Addresses />} />
                   <Route path="notifications" element={<Notifications />} />
                   <Route path="profile" element={<Profile />} />
+                  <Route path="learn" element={<Learn />} />
                 </Route>
 
                 <Route path="/admin" element={<ProtectedRoute admin><AdminLayout /></ProtectedRoute>}>
@@ -171,6 +178,7 @@ function AppRoutes() {
                   <Route path="catalogue" element={<AdminCatalogue />} />
                   <Route path="order-ops" element={<Navigate to="/admin/orders" replace />} />
                   <Route path="merchandising" element={<AdminMerchandising />} />
+                  <Route path="marketing" element={<AdminMarketing />} />
                   <Route path="orders/:id" element={<AdminOrderDetail />} />
                   <Route path="catalogue/studio/:draftId" element={<AdminCatalogueStudio />} />
                   <Route path="orders" element={<AdminOrderOps />} />

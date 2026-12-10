@@ -58,7 +58,9 @@ def c():
 
 
 # ================================================================ ADM-01: settings persist exactly
-FULL = {"commission_direct_pct": 30, "commission_referral_pct": 10, "commission_team_pct": 5, "return_window_days": 9,
+# commission_team_pct: team commission was retired on 2026-12-10, so 0 is the only value it can be set to (any other is refused,
+# tests/test_product_alignment.py); the round trip still proves the field persists.
+FULL = {"commission_direct_pct": 30, "commission_referral_pct": 10, "commission_team_pct": 0, "return_window_days": 9,
         "point_value": 1.0, "points_withdrawal_enabled": False, "cod_enabled": False, "cod_fee": 25.0, "badge_t1_sales": 11000.0,
         "badge_t2_sales": 22000.0, "badge_t3_sales": 33000.0, "badge_t4_sales": 44000.0, "require_kyc_for_withdrawal": True,
         "gst_percent": 5.0, "company_name": "HOME GENIES Test", "company_email": "ops@example.com", "company_phone": "9100002999",

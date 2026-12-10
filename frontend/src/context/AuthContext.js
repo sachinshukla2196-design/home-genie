@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { API } from "@/lib/api";
-import { clearSellerRef } from "@/lib/sellerRef";
+import { clearSellerRef, claimHeldReferral } from "@/lib/sellerRef";
 
 const AuthContext = createContext(null);
 
@@ -31,6 +31,9 @@ export function AuthProvider({ children }) {
   const applyAuth = (data) => {
     localStorage.setItem("anj_token", data.token);
     setUser(data.user);
+    // OD-P08-01: a referral token held by this browser is saved to the account at sign-in (the first valid referral wins; its
+    // 15-day window never moves). See lib/sellerRef.js and backend/homegenie_sharing.py.
+    claimHeldReferral();
   };
 
   const logout = async () => {

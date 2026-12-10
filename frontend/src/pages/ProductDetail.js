@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { Link, useParams, useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
 import { ArrowLeft, Check, Minus, Plus, ShoppingCart, Zap, PackageX, Share2 } from "lucide-react";
@@ -10,10 +10,10 @@ import { Stagger, StaggerItem, pressable } from "@/components/motion";
 import { useI18n } from "@/context/I18nContext";
 import { useCart } from "@/context/CartContext";
 import { useAuth } from "@/context/AuthContext";
-import { productShareLink } from "@/lib/sellerRef";
+import { trackedLinkUrl } from "@/lib/sellerRef";
 import { WishButton } from "@/components/WishButton";
 import { RelatedProducts } from "@/components/RelatedProducts";
-import { API } from "@/lib/api";
+import { API, apiError } from "@/lib/api";
 
 export default function ProductDetail() {
   const { id } = useParams();
@@ -32,14 +32,18 @@ export default function ProductDetail() {
   // CAT-01: products with real variants (own SKU, price, stock) are bought by variant SKU; the server requires it.
   const [vsku, setVsku] = useState("");
   const { user } = useAuth();
-  // HG-01: an activated HomeGenie shares THIS product with their own code; the customer's order is attributed to them.
+  // HG-01 / OD-P08-01: an activated HomeGenie shares THIS product with their own link; if it is the customer's first valid
+  // HomeGenie link, the customer's orders in the next 15 days are attributed to them.
   const canShare = user?.role === "distributor" && user?.status === "green" && !!user?.distributor_id;
+  // Programme 08: the HomeGenie's tracked link for this product (/s/<code>, no member ID in the URL). More options: /app/studio.
   const share = async () => {
-    const url = productShareLink(p.id, user.distributor_id);
+    let url;
+    try { url = trackedLinkUrl((await API.post("/homegenie/links", { product_id: p.id })).data.link.path); }
+    catch (err) { toast.error(apiError(err)); return; }
     try {
-      if (navigator.share) { await navigator.share({ title: p.name, url }); return; }
+      if (navigator.share) { await navigator.share({ title: p.name, url }); toast.success("Passed to the app you chose. Finish sharing there."); return; }
       await navigator.clipboard.writeText(url);
-      toast.success("Share link copied");
+      toast.success("Your product link is copied.");
     } catch (err) { if (err?.name !== "AbortError") toast.error("Could not share. Copy this link: " + url); }
   };
   const variants = p?.variants || [];
@@ -205,7 +209,7 @@ export default function ProductDetail() {
               <Button type="button" variant="outline" onClick={share} className="h-11 w-full rounded-full border-hg-gold/40 bg-transparent text-ink sm:w-auto sm:px-6" data-testid="share-product">
                 <Share2 size={16} className="mr-2" aria-hidden /> Share this product
               </Button>
-              <p className="mt-1.5 text-xs text-muted2">Orders placed through your link are credited to you once they qualify.</p>
+              <p className="mt-1.5 text-xs text-muted2">Orders placed through your link are credited to you once they qualify. <Link to="/app/studio" className="font-medium text-hg-violet">More sharing options</Link></p>
             </StaggerItem>
           )}
         </Stagger>

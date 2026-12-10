@@ -16,6 +16,7 @@ os.environ.pop("ADMIN_EMAIL", None)
 
 from fastapi.testclient import TestClient  # noqa: E402
 import server  # noqa: E402
+from homegenie_sharing import issue_token  # noqa: E402  (OD-P08-01: orders carry a signed referral token)
 import db_indexes  # noqa: E402
 import shop_routes  # noqa: E402
 import ledger as L  # noqa: E402
@@ -75,7 +76,7 @@ def _paid_order(c, seller=True):
                                             "vendor_id": S["v"]["id"], "vendor_name": "Vendor E7", "is_active": True,
                                             "approval_status": "approved", "created_at": now_iso()}))
     body = {"items": [{"product_id": pid, "quantity": 1}], "address": ADDR, "payment_method": "online",
-            **({"seller_ref": "HG700002"} if seller else {})}
+            **({"attribution_token": issue_token(ref="HG700002")} if seller else {})}
     o = c.post("/api/orders", json=body, headers=_hdr("cust")).json()
     sid = "cs_" + o["id"][:12]
     _run(c, lambda: db.payment_transactions.insert_one({"id": new_id(), "session_id": sid, "order_id": o["id"], "user_id": o["user_id"],

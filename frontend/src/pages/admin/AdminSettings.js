@@ -28,7 +28,7 @@ export default function AdminSettings() {
 
   // ADM-01: send exactly the fields this screen shows (the server ignores unknown keys, so the old payload silently saved
   // almost nothing). The screen then shows what the server actually stored, so a success message always means "saved".
-  const NUMBER_FIELDS = ["commission_direct_pct", "commission_referral_pct", "commission_team_pct", "point_value", "cod_fee",
+  const NUMBER_FIELDS = ["commission_direct_pct", "commission_referral_pct", "point_value", "cod_fee",
     "badge_t1_sales", "badge_t2_sales", "badge_t3_sales", "badge_t4_sales", "gst_percent"];
   const INT_FIELDS = ["return_window_days"];
   const BOOL_FIELDS = ["points_withdrawal_enabled", "cod_enabled", "require_kyc_for_withdrawal"];
@@ -68,7 +68,7 @@ export default function AdminSettings() {
         <div className="grid gap-4 md:grid-cols-2">
           <F label="Direct sales commission %" type="number" value={s.commission_direct_pct} onChange={set("commission_direct_pct")} testid="set-direct-pct" />
           <F label="Permanent referral commission %" type="number" value={s.commission_referral_pct} onChange={set("commission_referral_pct")} testid="set-referral-pct" />
-          <F label="Team sales commission %" type="number" value={s.commission_team_pct} onChange={set("commission_team_pct")} testid="set-team-pct" />
+          <p className="text-xs text-muted2 sm:col-span-2" data-testid="set-team-retired">Team commission was retired on 10 Dec 2026: no team or downline commission is calculated. Earlier team commission records are kept for the audit trail and are not released.</p>
           <div>
             <F label="Return window (days) before points release" type="number" value={s.return_window_days} onChange={set("return_window_days")} testid="set-return-window" disabled={!mayChangeWindow} />
             {!mayChangeWindow && <p className="mt-1 text-xs text-muted2" data-testid="set-return-window-locked">Only {rolesText("returnWindow")} can change the return window.</p>}

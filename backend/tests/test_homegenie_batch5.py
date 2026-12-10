@@ -90,9 +90,19 @@ def test_member_resubmission_after_verification_needs_a_new_check(c):
 
 
 # ================================================================ HG-01: attribution rules behind share links
-def _order(c, ref):
-    r = c.post("/api/orders", json={"items": [{"product_id": "p5", "quantity": 1}], "address": ADDR, "seller_ref": ref,
-                                    "payment_method": "online"}, headers=_hdr("cust"))
+# OD-P08-01: a share link is opened (POST /marketing/ref-visit), the server returns a signed referral token for an ACTIVE
+# HomeGenie, and the order carries that token. Each check starts from a customer with no saved attribution.
+def _token(c, ref):
+    r = c.post("/api/marketing/ref-visit", json={"ref": ref or "x"})
+    assert r.status_code in (200, 422), r.text
+    return ((r.json() if r.status_code == 200 else {}).get("referral") or {}).get("token")
+
+
+def _order(c, ref, who="cust"):
+    _run(c, lambda: db.customer_attributions.delete_many({"customer_id": S[who]["id"]}))
+    tok = _token(c, ref)
+    r = c.post("/api/orders", json={"items": [{"product_id": "p5", "quantity": 1}], "address": ADDR, "payment_method": "online",
+                                    **({"attribution_token": tok} if tok else {})}, headers=_hdr(who))
     assert r.status_code == 200, r.text
     return _run(c, lambda: db.orders.find_one({"id": r.json()["id"]}))
 
@@ -104,11 +114,18 @@ def test_an_activated_homegenie_share_code_attributes_the_order(c):
 
 @pytest.mark.parametrize("ref", ["HG500002", "HG999999", "", "hg500001 ; drop"])
 def test_inactive_unknown_or_malformed_codes_attribute_nothing(c, ref):
-    assert not _order(c, ref).get("seller_user_id")
+    assert _token(c, ref) is None                       # no referral token is issued for them ...
+    assert not _order(c, ref).get("seller_user_id")     # ... so the order is not attributed
+
+
+def test_a_bare_code_without_a_signed_token_attributes_nothing(c):
+    _run(c, lambda: db.customer_attributions.delete_many({"customer_id": S["cust"]["id"]}))
+    r = c.post("/api/orders", json={"items": [{"product_id": "p5", "quantity": 1}], "address": ADDR, "payment_method": "online",
+                                    "seller_ref": "HG500001"}, headers=_hdr("cust"))
+    assert r.status_code == 200
+    assert not _run(c, lambda: db.orders.find_one({"id": r.json()["id"]})).get("seller_user_id")
 
 
 def test_a_homegenie_never_earns_on_their_own_purchase(c):
-    r = c.post("/api/orders", json={"items": [{"product_id": "p5", "quantity": 1}], "address": ADDR, "seller_ref": "HG500001",
-                                    "payment_method": "online"}, headers=_hdr("genie"))
-    assert r.status_code == 200
-    assert not _run(c, lambda: db.orders.find_one({"id": r.json()["id"]})).get("seller_user_id")
+    o = _order(c, "HG500001", who="genie")
+    assert not o.get("seller_user_id")

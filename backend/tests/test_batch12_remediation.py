@@ -24,6 +24,7 @@ os.environ.pop("ADMIN_EMAIL", None)
 from fastapi.testclient import TestClient  # noqa: E402
 from starlette.requests import Request  # noqa: E402
 import server  # noqa: E402
+from homegenie_sharing import issue_token  # noqa: E402  (OD-P08-01: orders carry a signed referral token)
 import db_indexes  # noqa: E402
 import core  # noqa: E402
 import eligibility  # noqa: E402
@@ -407,7 +408,7 @@ def test_refunding_all_goods_of_a_cod_order_takes_back_the_whole_vendor_sale(c):
 
 # ================================================================ C-8 / C-5d: COD with a vendor that did not supply
 def test_cod_cash_and_commission_exclude_goods_a_vendor_rejected(c):
-    o = _order(c, [("b12pA", 1), ("b12pB", 1)], method="cod", who="member", seller_ref="B12CUST")
+    o = _order(c, [("b12pA", 1), ("b12pB", 1)], method="cod", who="member", attribution_token=issue_token(ref="B12CUST"))
     _fulfil(c, o["id"], "va", "accepted", "packed", "dispatched", "delivered")
     _fulfil(c, o["id"], "vb", "rejected")
     o = _get(c, o["id"])

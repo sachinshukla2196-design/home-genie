@@ -21,6 +21,7 @@ os.environ.pop("STRIPE_API_KEY", None)
 
 from fastapi.testclient import TestClient  # noqa: E402
 import server  # noqa: E402
+from homegenie_sharing import issue_token  # noqa: E402  (OD-P08-01: orders carry a signed referral token)
 import db_indexes  # noqa: E402
 import shop_routes  # noqa: E402
 import finance_routes  # noqa: E402
@@ -94,7 +95,7 @@ def _order(c, two=True, method="cod"):
     items = [{"product_id": _product(c, "vA", 1200.0), "quantity": 1}]
     if two:
         items.append({"product_id": _product(c, "vB", 800.0), "quantity": 1})
-    r = c.post("/api/orders", json={"items": items, "address": ADDR, "payment_method": method, "seller_ref": "HG3E0001"}, headers=_hdr("cust"))
+    r = c.post("/api/orders", json={"items": items, "address": ADDR, "payment_method": method, "attribution_token": issue_token(ref="HG3E0001")}, headers=_hdr("cust"))
     assert r.status_code == 200, r.text
     return r.json()
 

@@ -4,7 +4,10 @@ Approved rules (owner-confirmed 21 Jun 2026):
   * Base            : product price BEFORE GST (order.subtotal).
   * Direct   30%    : to the HomeGenie whose share link produced the sale.
   * Referral 10%    : to the person who invited that HomeGenie (permanent).
-  * Team      5%    : to the person who invited that referrer (one more level up).
+  * Team      5%    : RETIRED 2026-12-10 (owner work order "Product Alignment": no team / downline commission). No NEW team
+                     commission is decided for any order. Records credited before that stay as history (COMMISSION_TEAM): they are
+                     still reversed on refunds, are never released by the cron or by "release now", and wait for the owner's
+                     decision on what happens to them (OD-ALIGN-03).
   * Credited as PENDING, released to AVAILABLE after the return window.
   * 1 HomeGenie Point = Rs 1.
 
@@ -13,7 +16,7 @@ Eligibility (all must hold, else nothing is credited):
   2. The sale is attributed to a HomeGenie's share link (order.seller_user_id).
   3. The seller is an approved HomeGenie (status == "green").
   4. The seller is NOT the buyer (own purchases earn no direct commission).
-  5. Each upline recipient must themselves be an approved HomeGenie.
+  5. The referral recipient must themselves be an approved HomeGenie.
   6. Recruitment alone never earns anything - only qualifying product sales do.
 """
 import logging
@@ -33,7 +36,10 @@ RETURN_WINDOW_KEY = "return_window_days"
 
 TXN_DIRECT = "COMMISSION_DIRECT"
 TXN_REFERRAL = "COMMISSION_REFERRAL"
-TXN_TEAM = "COMMISSION_TEAM"
+TXN_TEAM = "COMMISSION_TEAM"          # legacy only: no new record of this type is created (team commission retired)
+TEAM_COMMISSION_RETIRED_ON = "2026-12-10"
+TEAM_RETIRED_DETAIL = ("Team commission was retired on 2026-12-10. Earlier team commission records are kept for the audit trail "
+                       "and are not released while the owner decides what happens to them.")
 
 # Hold period policy: the default (7 days) applies only when the stored value is ABSENT (None). An explicit 0 means
 # zero days. Negative, fractional, boolean or non-numeric values are invalid: such a commission is never released
@@ -139,16 +145,14 @@ async def _freeze_plan(order: dict, seller_id: str):
     if not seller:
         note = "seller_not_approved"
     else:
-        # The chain is walked exactly as before Phase 3B.4 (through green accounts), so who sits in the team position is
-        # unchanged; eligibility to be PAID is then checked separately. A non-distributor referrer is skipped without
-        # also costing the team upline its share (no new skip, no redirect).
+        # The referrer is found exactly as before Phase 3B.4 (through green accounts); eligibility to be PAID is then checked
+        # separately. Team commission (one more level up) was retired on 2026-12-10: nobody is looked up for it and the
+        # TEAM_PCT_KEY setting is never read here, whatever its stored value. Nothing is redirected to anyone else.
         referrer_link = await _green(seller.get("sponsor_user_id"))
         referrer = referrer_link if is_commission_eligible(referrer_link) else None
-        team = await _approved((referrer_link or {}).get("sponsor_user_id"))
         plan = [
             (seller, float(settings.get(DIRECT_PCT_KEY, 30.0)), TXN_DIRECT, "Direct sales commission"),
             (referrer, float(settings.get(REFERRAL_PCT_KEY, 10.0)), TXN_REFERRAL, "Referral commission"),
-            (team, float(settings.get(TEAM_PCT_KEY, 5.0)), TXN_TEAM, "Team sales commission"),
         ]
         buyer_id = order.get("user_id")
         for person, pct, txn_type, label in plan:
@@ -371,13 +375,18 @@ async def release_due_points(now: datetime = None, dry_run: bool = False, max_se
             n["released"] += 1
             return "updated"
         return "skipped"
+    # Team commission is retired: a legacy COMMISSION_TEAM record is never released here (it stays PENDING / PARTIALLY_REVERSED,
+    # refunds still reverse it) until the owner decides what happens to it (OD-ALIGN-03).
     sweeps["release"] = await run_sweep("commission_release", "commissions",
                                         {"status": {"$in": ["PENDING", "PARTIALLY_REVERSED"]}, "released_at": None,
-                                         "manual_hold": {"$ne": True}, "distribution.applied": {"$ne": False}},
+                                         "manual_hold": {"$ne": True}, "distribution.applied": {"$ne": False},
+                                         "type": {"$ne": TXN_TEAM}},
                                         release, batch=batch, dry_run=dry_run, max_seconds=max_seconds, projection={"_id": 0})
-    logger.info("points release: %s released, %s finished, %s skipped, %s held, %s invalid",
-                n["released"], n["finished"], n["skipped"], n["held"], n["invalid"])
-    return {"released": n["released"], "finished_interrupted": n["finished"], "skipped": n["skipped"], "held": n["held"],
+    legacy_team_held = await db.commissions.count_documents({"type": TXN_TEAM, "released_at": None,
+                                                             "status": {"$in": ["PENDING", "PARTIALLY_REVERSED", "HELD"]}})
+    logger.info("points release: %s released, %s finished, %s skipped, %s held, %s invalid, %s legacy team commission held",
+                n["released"], n["finished"], n["skipped"], n["held"], n["invalid"], legacy_team_held)
+    return {"released": n["released"], "legacy_team_held": legacy_team_held, "finished_interrupted": n["finished"], "skipped": n["skipped"], "held": n["held"],
             "invalid": n["invalid"], "would_release": n["would_release"], "dry_run": dry_run,
             "failed": sum(x["failed"] for x in sweeps.values()), "complete": all(x["complete"] for x in sweeps.values()),
             "sweeps": sweeps}
@@ -401,6 +410,8 @@ async def release_commission_now(commission_id: str, now: datetime = None) -> di
         c = await db.commissions.find_one({"id": commission_id}, {"_id": 0})
     if c.get("released_at") or c.get("status") == "RELEASED":
         return {"ok": True, "already": True, "status": c.get("status")}
+    if c.get("type") == TXN_TEAM:
+        return {"ok": False, "code": 409, "detail": TEAM_RETIRED_DETAIL}
     if c.get("status") not in ("PENDING", "PARTIALLY_REVERSED", "HELD"):
         return {"ok": False, "code": 409, "detail": f"A {c.get('status')} commission cannot be released."}
     if (c.get("distribution") or {}).get("applied") is False:

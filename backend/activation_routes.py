@@ -107,3 +107,112 @@ async def approve_activation(user_id: str, request: Request, admin: dict = Depen
     await create_notification(user_id, "account", "HomeGenie activated",
                               "Your HomeGenie selling role is now active.", "होमजीनी सक्रिय", "आपकी होमजीनी सेलिंग भूमिका अब सक्रिय है।")
     return {"ok": True, "status": "green", "activation": activation}
+
+
+# ------------------------------------------------------------------------------------------------ the member's own view
+# Product-alignment work order (2026-12-10): explain the activation rule BEFORE the qualifying purchase and show the member's
+# real position. Read-only: nothing here changes a status, and no client request can activate anyone (only the admin approval
+# above does). The rule shown is the owner-approved one in activation_rules: ONE order of at least Rs 2,500 before GST, paid
+# (or, for cash on delivery, fully collected), not cancelled or refunded, then reviewed and approved by an admin.
+me_router = APIRouter(prefix="/api/me/homegenie-activation", tags=["activation"])
+
+RULE_TEXT = ("To become an active HomeGenie, place one order of at least Rs 2,500 before GST. GST and the cash-on-delivery fee do "
+             "not count, and several smaller orders are not added together. When the order is paid (or its cash on delivery is "
+             "fully collected) and it is not cancelled or refunded, our team reviews it and activates your account. Creating an "
+             "account on its own does not make you an active HomeGenie.")
+REASON_TEXT = {
+    "subtotal_below_minimum": "This order is below Rs 2,500 before GST.",
+    "order_cancelled_or_unfulfillable": "This order was cancelled, so it cannot count.",
+    "order_refunded": "This order was refunded (fully or partly), so it cannot count.",
+    "payment_not_confirmed": "Payment for this order is not confirmed yet.",
+    "cod_collection_not_proven": "The cash-on-delivery payment for this order is not confirmed as fully collected yet.",
+}
+_WAITING = ("payment_not_confirmed", "cod_collection_not_proven")      # may still qualify later, without the member doing anything
+
+
+@me_router.get("")
+async def my_activation(user: dict = Depends(get_current_user)):
+    base = {"min_subtotal_paise": ACTIVATION_MIN_PAISE, "rule": RULE_TEXT}
+    if user.get("role") != "distributor":
+        why = ("Customer accounts shop without the HomeGenie programme." if user.get("role") == "customer"
+               else "HomeGenie activation applies only to HomeGenie accounts.")
+        return {**base, "applies": False, "state": "not_applicable", "note": why}
+    if user.get("status") == "green":
+        act = user.get("activation") or {}
+        return {**base, "applies": True, "state": "active", "activated_at": act.get("approved_at") or user.get("approved_at"),
+                "activation_order_number": act.get("order_number"),
+                "note": "Your HomeGenie account is active."}
+    rows = await db.orders.find({"user_id": user["id"], "subtotal_paise": {"$gte": ACTIVATION_MIN_PAISE}}, _ORDER_FIELDS) \
+        .sort("created_at", -1).to_list(50)
+    orders = []
+    for o in rows:
+        reason = disqualification(o)
+        orders.append({"order_number": o.get("order_number"), "subtotal_paise": qualifying_subtotal_paise(o),
+                       "qualifies": reason == "", "waiting": reason in _WAITING, "reason": reason or "ok",
+                       "explanation": "This order meets the rule and is waiting for our team's review." if not reason
+                       else REASON_TEXT.get(reason, "This order cannot count.")})
+    if any(o["qualifies"] for o in orders):
+        state, note = "awaiting_review", "You have a qualifying order. Our team will review it and activate your account."
+    elif any(o["waiting"] for o in orders):
+        state, note = "order_in_progress", "Your order is large enough. It can count once its payment is confirmed."
+    else:
+        state, note = "no_qualifying_order", "You have no qualifying order yet."
+    return {**base, "applies": True, "state": state, "orders": orders, "note": note}
+
+
+class CheckItem(BaseModel):
+    product_id: str
+    quantity: int
+    variant_sku: str = ""
+
+    @field_validator("quantity")
+    @classmethod
+    def _q(cls, v: int) -> int:
+        if not 1 <= v <= 100:
+            raise ValueError("quantity must be between 1 and 100")
+        return v
+
+
+class CheckIn(BaseModel):
+    items: list[CheckItem]
+
+    @field_validator("items")
+    @classmethod
+    def _n(cls, v):
+        if not 1 <= len(v) <= 50:
+            raise ValueError("send between 1 and 50 items")
+        return v
+
+
+@me_router.post("/check")
+async def check_cart(body: CheckIn, user: dict = Depends(get_current_user)):
+    """How far THIS cart is from the activation minimum, with the same GST arithmetic as the order itself (shop_routes). An
+    estimate for the member only: prices can change before ordering, and nothing is reserved, recorded or promised."""
+    from core import get_settings
+    from money import to_paise
+    from shop_routes import SHOP_VISIBLE, _line_gst_rate, _taxable_part
+    platform_rate = (await get_settings()).get("gst_percent", 5.0)
+    ids = list({i.product_id for i in body.items})
+    products = {p["id"]: p for p in await db.products.find({**SHOP_VISIBLE, "id": {"$in": ids}},
+                                                          {"_id": 0, "id": 1, "selling_price": 1, "variants": 1, "gst_percent": 1})
+                .to_list(len(ids))}
+    subtotal_p, unpriced = 0, 0
+    for it in body.items:
+        p = products.get(it.product_id)
+        if not p:
+            unpriced += 1
+            continue
+        sell = p["selling_price"]
+        if p.get("variants"):
+            var = next((x for x in p["variants"] if x.get("sku") == (it.variant_sku or "").strip().upper()), None)
+            if not var:
+                unpriced += 1
+                continue
+            sell = var.get("price") or sell
+        subtotal_p += _taxable_part(to_paise(sell) * it.quantity, _line_gst_rate(p, platform_rate))
+    applies = user.get("role") == "distributor" and user.get("status") != "green"
+    meets = subtotal_p >= ACTIVATION_MIN_PAISE
+    return {"applies": applies, "subtotal_before_gst_paise": subtotal_p, "min_subtotal_paise": ACTIVATION_MIN_PAISE,
+            "meets_minimum": meets, "short_by_paise": max(ACTIVATION_MIN_PAISE - subtotal_p, 0), "unpriced_items": unpriced,
+            "note": ("This order is large enough to count once it is paid and not cancelled or refunded; our team then reviews it."
+                     if meets else "One order needs at least Rs 2,500 before GST to count toward activation.")}

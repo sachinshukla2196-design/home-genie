@@ -17,6 +17,7 @@ os.environ.pop("ADMIN_EMAIL", None)
 
 from fastapi.testclient import TestClient  # noqa: E402
 import server  # noqa: E402
+from homegenie_sharing import issue_token  # noqa: E402  (OD-P08-01: orders carry a signed referral token)
 import db_indexes  # noqa: E402
 import shop_routes  # noqa: E402
 from core import db, hash_password, create_token, now_iso, new_id  # noqa: E402
@@ -166,7 +167,7 @@ def test_a_real_attributed_order_flows_into_the_figures(c):
     _run(c, prod)
     before = _m(c)["metrics"]
     o = c.post("/api/orders", json={"items": [{"product_id": "real1", "quantity": 2}], "address": ADDR, "payment_method": "online",
-                                    "seller_ref": "HG130001"}, headers=_hdr("cust")).json()
+                                    "attribution_token": issue_token(ref="HG130001")}, headers=_hdr("cust")).json()
     sid = "cs_" + o["id"][:12]
     _run(c, lambda: db.payment_transactions.insert_one({"id": new_id(), "session_id": sid, "order_id": o["id"], "user_id": o["user_id"],
                                                         "amount": o["total"], "status": "initiated", "payment_status": "pending", "created_at": now_iso()}))

@@ -12,7 +12,8 @@ import { useI18n } from "@/context/I18nContext";
 import { useCart } from "@/context/CartContext";
 import { useAuth } from "@/context/AuthContext";
 import { API, apiError } from "@/lib/api";
-import { getSellerRef, clearSellerRef } from "@/lib/sellerRef";
+import { attributionPayload, clearSellerRef } from "@/lib/sellerRef";
+import { campaignRef } from "@/lib/campaignRef";
 
 export default function Checkout() {
   const { t, lang } = useI18n();
@@ -57,8 +58,8 @@ export default function Checkout() {
     setLoading(true);
     try {
       const orderItems = items.map((i) => ({ product_id: i.product_id, quantity: i.quantity, variant: i.variant || null, variant_sku: i.variant_sku || null }));
-      const { data: order } = await API.post("/orders", { items: orderItems, ...addrPayload(), seller_ref: getSellerRef(), payment_method: method });
-      clearSellerRef();      // the code attributed this order; it never carries over to later, unrelated orders
+      const { data: order } = await API.post("/orders", { items: orderItems, ...addrPayload(), ...attributionPayload(), campaign_ref: campaignRef(), payment_method: method });
+      clearSellerRef();      // the server saved any referral to the account with this order (OD-P08-01); the browser copy is done
       if (method === "cod") {
         clear();
         toast.success(t("checkout.codPlaced"));
@@ -78,8 +79,8 @@ export default function Checkout() {
     setLoading(true);
     try {
       const orderItems = items.map((i) => ({ product_id: i.product_id, quantity: i.quantity, variant: i.variant || null, variant_sku: i.variant_sku || null }));
-      const { data: order } = await API.post("/orders", { items: orderItems, ...addrPayload(), seller_ref: getSellerRef(), payment_method: method });
-      clearSellerRef();      // the code attributed this order; it never carries over to later, unrelated orders
+      const { data: order } = await API.post("/orders", { items: orderItems, ...addrPayload(), ...attributionPayload(), campaign_ref: campaignRef(), payment_method: method });
+      clearSellerRef();      // the server saved any referral to the account with this order (OD-P08-01); the browser copy is done
       await API.post("/payments/upi-claim", { order_id: order.id });
       clear();
       setShowQr(order);
@@ -99,8 +100,8 @@ export default function Checkout() {
     setLoading(true);
     try {
       const orderItems = items.map((i) => ({ product_id: i.product_id, quantity: i.quantity, variant: i.variant || null, variant_sku: i.variant_sku || null }));
-      const { data: order } = await API.post("/orders", { items: orderItems, ...addrPayload(), seller_ref: getSellerRef(), payment_method: method });
-      clearSellerRef();      // the code attributed this order; it never carries over to later, unrelated orders
+      const { data: order } = await API.post("/orders", { items: orderItems, ...addrPayload(), ...attributionPayload(), campaign_ref: campaignRef(), payment_method: method });
+      clearSellerRef();      // the server saved any referral to the account with this order (OD-P08-01); the browser copy is done
       const { data: rzp } = await API.post("/payments/razorpay/order", { order_id: order.id });
       const ok = await loadRzp();
       if (!ok) { toast.error("Could not load payment gateway."); setLoading(false); return; }

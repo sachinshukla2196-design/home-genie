@@ -65,7 +65,8 @@ async def _insert_users(docs):
 
 
 def _tree(c):
-    """seller -> referrer -> team member, and a buyer. Everyone is approved, so all three commissions are earned."""
+    """seller -> referrer -> team member, and a buyer. Everyone is approved, so direct and referral commission are earned.
+    Team commission was retired on 2026-12-10: the team member earns nothing (checked by _team_has_nothing)."""
     team = _user()
     referrer = _user(sponsor_user_id=team["id"])
     seller = _user(sponsor_user_id=referrer["id"])
@@ -87,8 +88,15 @@ def _order(c, tree, payment_status="paid"):
 
 def _distribute(c, tree, order):
     result = _run(c, lambda: distribute_sale_commissions(order, tree["buyer"]))
-    assert result["credited"] == 3, result
+    assert result["credited"] == 2, result
+    _team_has_nothing(c, tree)
     return result
+
+
+def _team_has_nothing(c, tree):
+    assert _run(c, lambda: db.commissions.count_documents({"user_id": tree["team"]["id"]})) == 0
+    w = _run(c, lambda: db.wallets.find_one({"user_id": tree["team"]["id"]}, {"_id": 0})) or {}
+    assert (w.get("pending_balance_paise", 0), w.get("available_balance_paise", 0), w.get("total_earned_paise", 0)) == (0, 0, 0)
 
 
 def _commissions(c, order_id):
@@ -137,9 +145,10 @@ def test_full_refund_before_release_leaves_nothing_to_release(c):
     _refund(c, order["id"])
     assert all(r["status"] == "REVERSED" for r in _commissions(c, order["id"]))
     assert _release(c)["released"] == 0
-    for who in ("seller", "referrer", "team"):
+    for who in ("seller", "referrer"):
         w = _wallet(c, t[who]["id"])
         assert (w["pending_balance_paise"], w["available_balance_paise"], w["total_earned_paise"]) == (0, 0, 0), who
+    _team_has_nothing(c, t)
     _assert_reconciles(c)
 
 
@@ -151,12 +160,12 @@ def test_partial_refund_before_release_then_release_pays_only_the_remainder(c):
     rows = _commissions(c, order["id"])
     assert all(r["status"] == "PARTIALLY_REVERSED" and r.get("released_at") is None for r in rows)
     _release(c)
-    assert set(_states(c, order["id"]).values()) == {"RELEASED"} and _points_released_rows(c, order["id"]) == 3
-    # direct 30000 -> 15000 reversed, referral 10000 -> 5000, team 5000 -> 2500: remainders 15000 + 5000 + 2500
+    assert set(_states(c, order["id"]).values()) == {"RELEASED"} and _points_released_rows(c, order["id"]) == 2
+    # direct 30000 -> 15000 reversed, referral 10000 -> 5000: remainders 15000 + 5000 (team retired: nothing)
     assert _wallet(c, t["seller"]["id"])["available_balance_paise"] == 15000
     assert _wallet(c, t["referrer"]["id"])["available_balance_paise"] == 5000
-    assert _wallet(c, t["team"]["id"])["available_balance_paise"] == 2500
-    for who in ("seller", "referrer", "team"):
+    _team_has_nothing(c, t)
+    for who in ("seller", "referrer"):
         assert _wallet(c, t[who]["id"])["pending_balance_paise"] == 0
     released = {r["type"]: r for r in _commissions(c, order["id"])}
     assert all(r["status"] == "RELEASED" and r["released_paise"] == r["amount_paise"] - r["reversed_paise"]
@@ -172,7 +181,7 @@ def test_a_second_release_run_pays_nothing_more(c):
     _release(c)
     before = _wallet(c, t["seller"]["id"])
     _release(c)
-    assert _points_released_rows(c, order["id"]) == 3                 # still one release per commission
+    assert _points_released_rows(c, order["id"]) == 2                 # still one release per commission
     assert _wallet(c, t["seller"]["id"]) == before
     _assert_reconciles(c)
 
@@ -220,7 +229,7 @@ def test_concurrent_release_runs_release_each_commission_once(c):
     async def both():
         return await asyncio.gather(release_due_points(FUTURE), release_due_points(FUTURE))
     _run(c, both)
-    assert _points_released_rows(c, order["id"]) == 3                 # exactly one ledger release per commission
+    assert _points_released_rows(c, order["id"]) == 2                 # exactly one ledger release per commission
     assert set(_states(c, order["id"]).values()) == {"RELEASED"}
     assert _wallet(c, t["seller"]["id"])["available_balance_paise"] == 30000
     assert _wallet(c, t["seller"]["id"])["total_earned_paise"] == 30000
@@ -237,7 +246,7 @@ def test_repeated_refund_with_the_same_reference_claws_back_once(c):
     second = _refund(c, order["id"], PARTIAL_P / 100, reference="SAME")
     assert second.get("duplicate") is True, second
     assert _wallet(c, t["seller"]["id"]) == before
-    assert first["reversed"] == 3
+    assert first["reversed"] == 2
     _assert_reconciles(c)
 
 
@@ -302,7 +311,7 @@ def test_invalid_hold_period_is_never_released_automatically(c):
     _distribute(c, t, order)
     _run(c, lambda: db.commissions.update_many({"order_id": order["id"]}, {"$set": {"release_after_days": -1}}))
     result = _release(c)
-    assert result["invalid"] >= 3
+    assert result["invalid"] >= 2                                     # this order's two commissions (team retired)
     assert set(_states(c, order["id"]).values()) == {"PENDING"}
     assert _wallet(c, t["seller"]["id"])["pending_balance_paise"] == 30000
 

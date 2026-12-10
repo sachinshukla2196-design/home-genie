@@ -52,7 +52,7 @@ def c():
             await server._init_db()
             from db_indexes import apply
             await apply()
-            team = _person("team")                                   # the upline: three commission levels need it
+            team = _person("team")                                   # the referrer's sponsor: team commission is retired, so it gets nothing
             referrer = _person("referrer", sponsor=team["id"])
             seller = _person("seller", sponsor=referrer["id"])
             people = [team, referrer, seller, _person("buyer"), _person("admin", role="admin"), _person("super", role="super_admin"),
@@ -85,6 +85,10 @@ def _state(c, oid):
 
 def _commissions(c, oid):
     return _run(c, lambda: db.commissions.count_documents({"order_id": oid}))
+
+
+def _team_commissions(c, oid):
+    return _run(c, lambda: db.commissions.count_documents({"order_id": oid, "user_id": S["team"]}))
 
 
 def _ledger(c, oid):
@@ -164,7 +168,8 @@ def test_a_valid_courier_confirmation_is_recorded_with_its_evidence_and_confirmi
     assert ev["type"] == "courier_confirmation" and ev["reference"] == "AWB-TEST-8001"
     assert ev["recorded_by"] == S["admin"] and ev["verified_by_system"] is False
     assert ev["expected_paise"] == TOTAL_P and ev["collected_paise"] == TOTAL_P
-    assert _commissions(c, oid) == 3                                       # attributed seller, referrer and team are green
+    assert _commissions(c, oid) == 2                                       # attributed seller and referrer (team commission is retired)
+    assert _team_commissions(c, oid) == 0
 
 
 def test_repeated_valid_confirmation_does_not_duplicate_commission_or_ledger_entries(c):
@@ -241,10 +246,10 @@ def test_a_manual_exception_resolved_with_full_review_evidence_credits_once_and_
     assert d["resolution_evidence"]["type"] == "courier_confirmation" and d["resolution_evidence"]["reference"] == "AWB-REVIEW-9002"
     assert d["resolution_evidence"]["collected_paise"] == TOTAL_P and d["reported_by"] == S["admin"]
     assert o["cod_collection"]["recorded_by"] == S["finance2"] and o["cod_collection"]["verified_by_system"] is False
-    assert _commissions(c, oid) == 3
+    assert _commissions(c, oid) == 2 and _team_commissions(c, oid) == 0
     led = _ledger(c, oid)
     assert _resolve(c, oid, "finance2", _resolve_body()).status_code == 404       # already resolved; nothing repeats
-    assert _commissions(c, oid) == 3 and _ledger(c, oid) == led
+    assert _commissions(c, oid) == 2 and _ledger(c, oid) == led
 
 
 def test_accept_short_closes_the_order_but_never_distributes_commission(c):

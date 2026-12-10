@@ -714,3 +714,87 @@ lowering is refused (`test_returns_refunds` ×2, `test_p03e…::test_e1_closing_
 - Full regression: 90 suites, **1,998 passed / 0 failed / 0 skipped**; new suite 24 passed (6 consecutive clean runs).
 - Live suites: 96 passed / 6 skipped. Frontend: lint 0 errors, 70 / 70 tests, CI build compiled. pyflakes: no new warnings. Mutation checks: all caught. Browser (strict capture): 17 / 17, no unexpected event.
 - Not committed. **Verdict:** Programme 03 — Engineering complete — awaiting review and commit approval; deployment gated by P1-01.
+
+---
+
+# Programme 08 — Admin Marketing Studio + HomeGenie product sharing and earnings (2026-12-08)
+Uncommitted, on `programme-03-payments-finance` over `e56f842` (= `origin/main`). Report: `HOME_GENIES_PROGRAMME_08_REPORT.md`.
+
+## What was built
+- Workstream A (`marketing_studio.py`, `AdminMarketing.js`): campaigns with banner / promotional message / coupon, explicit eligibility,
+  dates, refund and cancellation rules; draft → review → approval by a different admin (finance role for coupons; version-bound; CAS on
+  status + version) → publish → pause / resume / end (reasons); preview and sample-cart coupon quote; performance with labelled metrics;
+  opt-in Offers inbox separate from service notifications; interim claims filter. Coupon usage ledger ready; redemption at checkout NOT
+  wired (OD-P08-02).
+- Workstream B (`homegenie_sharing.py`, `Studio.js`, `ShareLanding.js`): catalogue with earning estimate from the approved rate; one opaque
+  tracked link per HomeGenie + product (unique indexes, idempotent under concurrency); copy / QR / WhatsApp / Facebook / Instagram / device
+  share with no false success; privacy-preserving visit counts; My links and Earnings from the commission engine; attribution through
+  the SAME approved last-valid rule (link codes share the browser slot with `?ref=`) plus an order snapshot; dormant first-valid engine
+  (OD-P08-01). Invite link relabelled and separated (B-034). Isolated demo catalogue.
+- No change to commission, refund, settlement, payout or notification rules.
+
+## Existing tests changed
+None.
+
+## Final verification
+- Full backend regression (isolated test MongoDB, every suite in its own process): **91 suites, 2,025 passed / 0 failed / 0 skipped**
+  (previous baseline 90 suites / 1,998); new `test_programme08_marketing` **27 passed** (re-run after the last backend edit: 27 passed).
+- Live-server suites: **96 passed / 6 skipped** (same as baseline; skips are the existing environment-dependent ones).
+- Frontend: lint **0 errors** (2 pre-existing vendored warnings in `hooks/use-toast.js`); unit tests **77 / 77** (70 + 7 new in
+  `lib/sellerRef.test.js`); CI production build compiled.
+- pyflakes: no new warnings (the 4 reported in `shop_routes.py` / `server.py` exist at HEAD).
+- Mutation checks (scratch copy, real tree untouched): 10 of 11 caught directly — self-approval, stacking, coupon finance approval,
+  single-use binding, IP stored on visits, self-referral via link, pause without reason, per-customer limit, approved rule persisting to
+  the account, newer referral replacing the first (strong variant). The weak "skip the existing-record check" variant is still blocked by
+  the unique one-active-attribution index (defence in depth).
+- Browser (production build + throwaway API, strict capture of console errors / warnings, page errors, failed requests, HTTP >= 400):
+  **51 / 51 checks, 0 unexpected events**, desktop 1366×900 and mobile 390×844, roles admin, second admin, accounts_admin,
+  support_admin, customer, active and inactive HomeGenie, anonymous visitor.
+- Not committed. **Verdict:** Programme 08 — engineering complete for the policy-independent scope, awaiting review and commit approval;
+  not "Complete" while OD-P08-01 (first-valid attribution) and OD-P08-02 (coupon redemption) are open.
+
+# Programme 08 follow-up — OD-P08-01 (first valid link, 15 days) and OD-P08-02 coupon ownership (2026-12-08)
+- Owner decisions received: OD-P08-01 approved (first valid HomeGenie link wins; 15 days from opening; saved to the account; no
+  transfer from an inactive HomeGenie); OD-P08-02 approved for coupon ownership / workflow only — the financial and tax treatment
+  stays open, so coupon checkout stays disabled.
+- Design: the server signs the click time into a referral token (HMAC, key derived from `JWT_SECRET`) when a valid link is opened
+  (`/marketing/visit/{code}`, new `/marketing/ref-visit` for legacy `?ref=`). `/attribution/claim` (sign-in) or the first order saves
+  ONE active `customer_attributions` record per customer: `first_valid_at` = click, `holds_until` = click + 15 days (fixed-width UTC
+  strings). Orders placed before `holds_until` are attributed while the HomeGenie is active and not the buyer. Bare codes are ignored
+  (unknown click time). Links opened during an earlier window are `superseded` after it.
+- Coupons: `single_use`; ledger reworked to hold → redeemed / released / expired (holds lapse after the unpaid-order window and are
+  swept back); `COUPON_CHECKOUT_ENABLED = False` and `POST /api/orders` refuses `coupon_code(s)` with 409 before anything else.
+- Found while testing: a claim that lost a race to a concurrent claim answered `superseded` (it saw the winner's brand-new ACTIVE record
+  in the "earlier window" check). Fixed: that check reads ended windows only. Caught by the concurrent-claims test.
+- Existing suites attributed test orders with a bare `seller_ref`; 20 suites + `p01_harness.py` now send a signed token for the same
+  member id (assertions unchanged). `test_homegenie_batch5` HG-01 now goes through `/marketing/ref-visit`. `test_role_eligibility_wallets`
+  starts each `_shop` journey from a buyer with no saved attribution (otherwise the first-valid rule correctly keeps the first seller).
+- Environment: the Docker Desktop VM hosting the test MongoDB was killed by the kernel OOM killer (7 GB machine) while the regression
+  and a frontend build ran together; that run was discarded and everything re-run sequentially.
+- Results: backend regression 91 suites, 2,032 passed, 0 failed, 0 skipped (the full run: 2,022 passed and 10 failed in
+  `test_role_eligibility_wallets` before its journey isolation; that suite then 17 / 17); live suites 96 passed, 6 skipped; frontend
+  lint 0 errors (4 warnings, untouched vendored files), unit tests 80 / 80, CI production build passed; pyflakes: no new warnings;
+  browser check 61 / 61, 0 unexpected events. Test servers stopped, throwaway UI database dropped.
+- Not committed.
+
+# Product alignment — team commission retired, activation explained, promotion sharing, Learn (2026-12-10)
+Uncommitted, on `programme-03-payments-finance` over `e56f842` (= `origin/main`) and the uncommitted Programme 08 work.
+Report: `HOME_GENIES_PRODUCT_ALIGNMENT_REPORT.md`.
+- Team (5 %) commission retired by explicit owner instruction: `_freeze_plan` decides direct + referral only; `commission_team_pct`
+  only 0; public settings / dashboard publish `team_commission: "retired"`. Legacy COMMISSION_TEAM records kept: never released by the
+  cron (`legacy_team_held` reported) or "release now" (409), still reversed by refunds. No data migrated or rewritten.
+- 30 % / 10 % left exactly as implemented: the work order describes them differently (own-purchase benefit; link HomeGenie) —
+  OD-ALIGN-01. ₹2,500 kept as ONE order before GST (OD-ALIGN-02). Referral winner kept as OD-P08-01 (OD-ALIGN-05, cases A / B).
+- New read-only `GET /api/me/homegenie-activation` and `POST /api/me/homegenie-activation/check`; `ActivationCard` (dashboard,
+  Share products, Learn) and cart note. New `/app/learn` (en / hi, live rates and thresholds, no video). Rewards "no catalogue" notice.
+- Marketing: admin sharing switch (`POST /api/admin/marketing/campaigns/{id}/sharing`, reason, version, audit) and
+  `GET /api/homegenie/promotions` (active HomeGenies, no coupon campaigns, no money or personal data); single use = once per customer;
+  funding shown "not decided"; `restore_after_refund` prepared, not called. Coupon checkout still disabled (OD-P08-02 (a), (c), (d)).
+- Existing tests changed: 10 suites expected a third (team) commission; they now expect two and assert the team member gets no record
+  and no balance (no assertion removed or loosened). `test_programme08_marketing` single-use test rewritten for once-per-customer.
+- Results: backend regression **92 suites, 2,042 passed, 0 failed, 0 skipped** (an earlier full run showed 42 failures, all in
+  `test_crash_safe_finance`, `test_cod_safeguards`, `test_manual_money_controls` still expecting the team record; updated and re-run);
+  new `test_product_alignment` 7 passed; live suites 96 passed / 6 skipped; frontend lint 0 errors (4 vendored warnings), unit tests
+  89 / 89, CI production build compiled; pyflakes no new warnings; browser 30 / 30 checks, 0 unexpected events (desktop + mobile;
+  inactive HomeGenie, customer, admin, active HomeGenie; en + hi). Test servers stopped, throwaway UI database dropped.
+- Not committed.

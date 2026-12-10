@@ -20,6 +20,7 @@ os.environ.pop("ADMIN_EMAIL", None)
 
 from fastapi.testclient import TestClient  # noqa: E402
 import server  # noqa: E402
+from homegenie_sharing import issue_token  # noqa: E402  (OD-P08-01: orders carry a signed referral token)
 import db_indexes  # noqa: E402
 import shop_routes  # noqa: E402
 import stock  # noqa: E402
@@ -364,7 +365,7 @@ def test_customer_can_log_in_and_shop_but_never_earn_withdraw_or_activate(c):
                                             "gst_percent": 5, "stock": 10, "category": "Sarees", "options": [], "vendor_id": None,
                                             "is_active": True, "approval_status": "approved", "created_at": now_iso()}))
     o = c.post("/api/orders", json={"items": [{"product_id": pid, "quantity": 1}], "address": ADDR, "payment_method": "online",
-                                    "seller_ref": "D6MEM"}, headers=h)
+                                    "attribution_token": issue_token(ref="D6MEM")}, headers=h)
     assert o.status_code == 200, o.text
     assert _get(c, o.json()["id"])["seller_user_id"] == S["member"]["id"]                     # a HomeGenie earns on a customer's buy
     assert c.post("/api/withdrawals", json={"amount": 10}, headers=h).status_code == 403

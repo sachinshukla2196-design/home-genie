@@ -214,8 +214,8 @@ def test_approval_does_not_replay_commission_for_the_activation_order(c):
     assert _approve(c, "admin", uid, oid).status_code == 200
     green_buyer = _user(c, uid)
     again = c.portal.call(lambda: distribute_sale_commissions(order, green_buyer))
-    assert c.portal.call(lambda: db.commissions.count_documents({"order_id": oid})) == n_before == 3 and seller
-    assert again.get("credited") == 0 and res.get("credited") == 3
+    assert c.portal.call(lambda: db.commissions.count_documents({"order_id": oid})) == n_before == 2 and seller   # team retired
+    assert again.get("credited") == 0 and res.get("credited") == 2
 
 
 def test_an_order_whose_plan_was_frozen_for_a_red_seller_is_not_replayed_after_activation(c):
@@ -240,20 +240,20 @@ def _types(c, oid):
     return sorted(x["type"] for x in c.portal.call(lambda: db.commissions.find({"order_id": oid}, {"_id": 0, "type": 1}).to_list(10)))
 
 
-def test_a_normal_buyer_leaves_all_three_commissions_intact(c):
+def test_a_normal_buyer_leaves_both_commissions_intact_and_no_team_commission_is_created(c):
     oid, order, buyer = _paid_order(c, "buyer")
-    assert c.portal.call(lambda: distribute_sale_commissions(order, buyer))["credited"] == 3
-    assert _types(c, oid) == ["COMMISSION_DIRECT", "COMMISSION_REFERRAL", "COMMISSION_TEAM"]
+    assert c.portal.call(lambda: distribute_sale_commissions(order, buyer))["credited"] == 2
+    assert _types(c, oid) == ["COMMISSION_DIRECT", "COMMISSION_REFERRAL"]       # team commission retired 2026-12-10
 
 
 def test_the_referral_recipient_earns_nothing_on_their_own_purchase_and_it_is_not_redirected(c):
     oid, order, buyer = _paid_order(c, "referrer")                           # buyer is the seller's sponsor
-    assert c.portal.call(lambda: distribute_sale_commissions(order, buyer))["credited"] == 2
-    assert _types(c, oid) == ["COMMISSION_DIRECT", "COMMISSION_TEAM"]
+    assert c.portal.call(lambda: distribute_sale_commissions(order, buyer))["credited"] == 1
+    assert _types(c, oid) == ["COMMISSION_DIRECT"]
     assert not any(x["user_id"] == S["referrer"] for x in c.portal.call(lambda: db.commissions.find({"order_id": oid}, {"_id": 0}).to_list(10)))
     plan = c.portal.call(lambda: db.commission_plans.find_one({"_id": oid}))
-    assert sorted(i["percent"] for i in plan["items"]) == [5.0, 30.0]
-    assert sorted(i["amount_paise"] for i in plan["items"]) == [5000, 30000]          # 5% and 30% of 1,000.00; the 10% is simply unpaid
+    assert sorted(i["percent"] for i in plan["items"]) == [30.0]
+    assert sorted(i["amount_paise"] for i in plan["items"]) == [30000]                # 30% of 1,000.00; the 10% is simply unpaid, not redirected
 
 
 def test_the_team_recipient_earns_nothing_on_their_own_purchase(c):
@@ -272,8 +272,8 @@ def test_retry_after_a_skipped_recipient_does_not_duplicate_or_redirect(c):
     oid, order, buyer = _paid_order(c, "referrer")
     c.portal.call(lambda: distribute_sale_commissions(order, buyer))
     again = c.portal.call(lambda: distribute_sale_commissions(order, buyer))
-    assert again.get("credited") == 0 and _types(c, oid) == ["COMMISSION_DIRECT", "COMMISSION_TEAM"]
-    assert c.portal.call(lambda: db.commissions.count_documents({"order_id": oid})) == 2
+    assert again.get("credited") == 0 and _types(c, oid) == ["COMMISSION_DIRECT"]
+    assert c.portal.call(lambda: db.commissions.count_documents({"order_id": oid})) == 1
 
 
 def test_the_cod_proof_guard_still_applies_to_a_cod_order_with_a_legitimate_buyer(c):

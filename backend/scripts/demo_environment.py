@@ -40,6 +40,7 @@ os.environ.setdefault("JWT_SECRET", "demo-jwt-" + "x" * 40)
 
 from fastapi.testclient import TestClient  # noqa: E402
 import server  # noqa: E402
+from homegenie_sharing import issue_token  # noqa: E402  (OD-P08-01: orders carry a signed referral token)
 import db_indexes  # noqa: E402
 import core  # noqa: E402
 from core import db, hash_password, new_id, now_iso  # noqa: E402
@@ -88,7 +89,7 @@ ADDR = {"Rohit": {"full_name": "Rohit Mehra", "mobile": "9810000101", "line1": "
 def order(cust_key, addr, items, seller=None, cod=False):
     body = {"items": items, "address": addr, "payment_method": "cod" if cod else "online"}
     if seller:
-        body["seller_ref"] = seller
+        body["attribution_token"] = issue_token(ref=seller)
     return ok(c.post("/api/orders", headers=H(cust_key), json=body), f"order by {cust_key}")
 
 

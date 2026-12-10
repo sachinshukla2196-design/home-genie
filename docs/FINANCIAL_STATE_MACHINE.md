@@ -57,7 +57,9 @@ passed · no open return / refund case. COD commission additionally needs proven
 
 ## HomeGenie commission
 `PENDING ──eligible (cron or finance release)──▶ RELEASED` · refund events claw back proportionally on the goods value (C-11) →
-`PARTIALLY_REVERSED` / `REVERSED`. Base = taxable subtotal of supplied goods (C-8). Percentages 30 / 10 / 5 unchanged (S-7).
+`PARTIALLY_REVERSED` / `REVERSED`. Base = taxable subtotal of supplied goods (C-8). Percentages 30 / 10 (S-7). **Team 5 % RETIRED
+2026-12-10** (owner instruction): no new `COMMISSION_TEAM` record is created. A legacy one stays `PENDING` / `PARTIALLY_REVERSED`
+(refunds still reverse it) and is never moved to `RELEASED` by the cron or by "release now" (409) until OD-ALIGN-03 is answered.
 
 ## Vendor ledger
 `SALE_COLLECTED` (+) on payment · `COMMISSION` (−, per approved agreement) · `REFUND` (− share of each refund) · `SALE_REVERSAL`
@@ -102,3 +104,32 @@ can be approved again; the executors are keyed, so a retry never repeats money (
 ## Withdrawal
 `requested ──approve (finance; KYC verified now)──▶ approved ──mark paid (≠ approver; KYC verified now; reference)──▶ paid`, or
 `rejected` (reservation returned) (C-13).
+
+## Programme 08 (2026-12-08, uncommitted) — marketing states (no money moves here)
+**Campaign** (`marketing_campaigns.status`): `draft ──submit──▶ in_review ──approve (≠ creator / submitter / last editor; finance role when
+a coupon is attached; bound to the reviewed version)──▶ approved ──publish──▶ published ⇄ paused (pause needs a reason) ; approved /
+published / paused ──end (reason)──▶ ended`; `in_review ──reject (reason)──▶ draft`; `in_review / approved ──withdraw──▶ draft` (needs
+approval again). Only a draft is editable; every edit bumps `version`; every transition is a compare-and-set on (status, version). Shown
+state adds the clock: published + before start = `scheduled`, inside the window = `live`, after the end = `expired`. A coupon code is
+locked (`coupon_lock`, unique) while its campaign is approved / published / paused.
+**Coupon checkout: DISABLED** (`COUPON_CHECKOUT_ENABLED = False`; OD-P08-02 (a)–(f) open): an order that carries a coupon is refused (409)
+before anything is reserved, held, attributed or charged; no discount enters any money state.
+**Coupon usage ledger** (`coupon_redemptions`, one record per campaign + order; ready, NOT called by any order path):
+`hold` (takes a per-customer then a total slot by conditional increment; never above the limits; idempotent) → `held` (expires after the
+unpaid-order window) ; `held ──confirm (order completed)──▶ redeemed` (the ONLY state that uses the coupon) ; `held ──release (cancelled /
+failed)──▶ released` ; `held ──hold expired, swept──▶ expired` (abandoned checkout). Released / expired give both slots back exactly once
+(compare-and-set). A late confirm of a lapsed hold succeeds only if a slot is free. `redeemed` is never given back by the ledger (what a
+refund does to a used coupon is OD-P08-02 (e)). **2026-12-10 (founder directions):** `redeemed ──full refund / cancellation after
+completion──▶ restored` (`restore_after_refund`, prepared, not called; gives both slots back exactly once; a partial refund is still
+open; an exchange keeps the coupon used). Single-use coupon = per-customer limit 1 (once per customer); the total limit is separate.
+**HomeGenie sharing of a campaign:** `homegenie_sharing` false ──allow (super_admin / admin, reason, only when published / paused, never
+for a coupon campaign while checkout is disabled)──▶ true ──stop──▶ false; ending or returning the campaign to draft resets it to false.
+**HomeGenie attribution (OD-P08-01, owner-approved 2026-12-08, in force).** Opening a valid link (active HomeGenie, not the visitor) issues a
+signed referral token with the server's click time. `customer_attributions` (one ACTIVE per customer, unique index):
+`(none) ──claim at sign-in, or first order, with a token opened < 15 days ago──▶ active [first_valid_at = click, holds_until = click + 15 d]
+──holds_until passed──▶ expired`. While active, later tokens never replace it and nothing moves `holds_until`. Each order placed before
+`holds_until` is attributed (`orders.seller_user_id`) if the HomeGenie is active now and is not the buyer; otherwise it carries
+`marketing.not_earning` and nobody earns. A token opened before the end of an earlier window is refused after it (`superseded`).
+Orders are listed on the record (`$addToSet`, idempotent). Commission, release and reversal are unchanged and act per order.
+**Commission** is unchanged: the existing engine credits PENDING on payment, releases after delivery + the return window, and reverses on
+refunds (idempotent per refund event). Demo catalogue items cannot be ordered, so they never reach any money state.

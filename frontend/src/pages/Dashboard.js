@@ -4,7 +4,7 @@ import { motion } from "framer-motion";
 import {
   Coins, Package, ShoppingBag, Share2, LifeBuoy, User, ArrowRight,
   Sparkles, CheckCircle2, Trophy, ChevronRight, TrendingUp,
-  ArrowUpRight, ArrowDownRight,
+  ArrowUpRight, ArrowDownRight, BookOpen,
 } from "lucide-react";
 import { EmptyState } from "@/components/EmptyState";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,8 @@ import { Stagger, StaggerItem, CountUp, ProgressBar, pressable } from "@/compone
 import { SectionCard } from "@/components/PageHeader";
 import { HomeGeniePerformance } from "@/components/HomeGeniePerformance";
 import { MerchSections } from "@/components/MerchSections";
+import { CampaignBanners } from "@/components/CampaignBanners";
+import { ActivationCard } from "@/components/ActivationCard";
 
 export default function Dashboard() {
   const { t } = useI18n();
@@ -36,12 +38,13 @@ export default function Dashboard() {
 
   const quick = [
     { key: "qa.shop", icon: ShoppingBag, to: "/app/products" },
-    { key: "qa.share", icon: Share2, to: "/app/referral" },
+    { key: "qa.share", icon: Share2, to: "/app/studio" },
     { key: "qa.orders", icon: Package, to: "/app/orders" },
     { key: "qa.wallet", icon: Coins, to: "/app/wallet" },
     { key: "nav.withdrawals", icon: Coins, to: "/app/withdrawals" },
     { key: "qa.profile", icon: User, to: "/app/profile" },
     { key: "qa.support", icon: LifeBuoy, to: "/legal/support" },
+    { key: "nav.learn", icon: BookOpen, to: "/app/learn" },
   ];
 
   if (user?.role === "customer" && d) return <CustomerHome d={d} featured={featured} money={money} />;
@@ -84,6 +87,8 @@ export default function Dashboard() {
           <CheckCircle2 size={22} /> <span className="font-medium">{t("dash.activeMsg")}</span>
         </div>
       )}
+
+      {!approved && <ActivationCard />}
 
       {/* Points hero (app style) */}
       <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }}
@@ -145,7 +150,7 @@ export default function Dashboard() {
         </div>
       )}
 
-      <motion.button {...pressable} onClick={() => navigate("/app/referral")} className="hg-orange hg-sheen group relative flex w-full items-center gap-4 overflow-hidden rounded-3xl p-5 text-left" data-testid="share-banner">
+      <motion.button {...pressable} onClick={() => navigate("/app/studio")} className="hg-orange hg-sheen group relative flex w-full items-center gap-4 overflow-hidden rounded-3xl p-5 text-left" data-testid="share-banner">
         <span className="hg-orb -right-6 -top-8 h-28 w-28 bg-white/25" />
         <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white/20 ring-1 ring-white/25 transition-transform duration-300 group-hover:-rotate-6 group-hover:scale-105"><Share2 size={26} /></span>
         <span className="min-w-0 flex-1">
@@ -157,11 +162,10 @@ export default function Dashboard() {
 
       {/* Commission — live rules */}
       <SectionCard title={t("plan.title")} icon={TrendingUp} testid="commission-card">
-        <Stagger className="grid gap-3 sm:grid-cols-3">
+        <Stagger className="grid gap-3 sm:grid-cols-2">
           {[
             { k: "plan.direct", v: d.plan?.direct_pct, id: "direct" },
             { k: "plan.referral", v: d.plan?.referral_pct, id: "referral" },
-            { k: "plan.team", v: d.plan?.team_pct, id: "team" },
           ].map((x) => (
             <StaggerItem key={x.k} className="hg-tile p-4" data-testid={`plan-${x.id}`}>
               <div className="font-display text-2xl font-semibold tabular-nums text-hg-violet dark:text-hg-lavender">{Number(x.v || 0)}%</div>
@@ -173,6 +177,7 @@ export default function Dashboard() {
           <li className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-hg-lavender" /><span>{t("plan.base")}</span></li>
           <li className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-hg-lavender" /><span>{t("plan.release")} ({d.plan?.return_window_days} {t("common.days")})</span></li>
           <li className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-hg-lavender" /><span>{t("plan.rules")}</span></li>
+          <li className="flex gap-2" data-testid="plan-team-retired"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-hg-lavender" /><span>{t("plan.noTeam")}</span></li>
         </ul>
         <div className="mt-4 grid gap-3 sm:grid-cols-3">
           <div className="hg-tile min-w-0 p-3.5" data-testid="my-sales">
@@ -183,11 +188,14 @@ export default function Dashboard() {
             <div className="text-xs uppercase tracking-wide text-muted2">{t("dash.pendingCommission")}</div>
             <div className="mt-1 font-display text-lg font-semibold tabular-nums text-hg-gold">{pts(d.stats.pending_commission)}</div>
           </div>
-          <div className="hg-tile min-w-0 p-3.5" data-testid="team-commission">
-            <div className="text-xs uppercase tracking-wide text-muted2">{t("dash.teamCommission")}</div>
-            <div className="mt-1 font-display text-lg font-semibold tabular-nums text-ink">{pts(d.stats.team_commission)}</div>
+          <div className="hg-tile min-w-0 p-3.5" data-testid="referral-commission">
+            <div className="text-xs uppercase tracking-wide text-muted2">{t("dash.referralCommission")}</div>
+            <div className="mt-1 font-display text-lg font-semibold tabular-nums text-ink">{pts(d.stats.referral_commission)}</div>
           </div>
         </div>
+        {Number(d.stats.legacy_team_commission || 0) > 0 && (
+          <p className="mt-3 text-xs text-muted2" data-testid="legacy-team-commission">{t("dash.legacyTeam", { pts: pts(d.stats.legacy_team_commission) })}</p>
+        )}
       </SectionCard>
 
       {/* Points note */}
@@ -302,6 +310,7 @@ function CustomerHome({ d, featured, money }) {
           </div>
         )}
       </SectionCard>
+      <CampaignBanners />
       <MerchSections />
       {featured.length > 0 && (
         <SectionCard title={t("cust.forYou")} icon={Sparkles} className="min-w-0">

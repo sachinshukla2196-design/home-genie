@@ -54,7 +54,7 @@ class World:
     def order(self, lines, method="online", who="cust", seller=True):
         body = {"items": [{"product_id": p, "quantity": q} for p, q in lines], "address": ADDR, "payment_method": method}
         if seller:
-            body["seller_ref"] = self.seller_ref
+            body["attribution_token"] = __import__("homegenie_sharing").issue_token(ref=self.seller_ref)
         r = self.c.post("/api/orders", json=body, headers=hdr(self.S[who]["id"]))
         assert r.status_code == 200, r.text
         return r.json()

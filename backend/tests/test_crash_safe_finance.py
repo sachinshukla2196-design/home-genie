@@ -100,7 +100,16 @@ def _order(c, tree):
 
 
 def _distribute(c, tree, order):
-    assert _run(c, lambda: distribute_sale_commissions(order, tree["buyer"]))["credited"] == 3
+    # Team commission is retired (2026-12-10): the sale pays the seller (30 %) and the referrer (10 %) only.
+    assert _run(c, lambda: distribute_sale_commissions(order, tree["buyer"]))["credited"] == 2
+    _team_has_nothing(c, tree, order)
+
+
+def _team_has_nothing(c, tree, order):
+    """The referrer's own sponsor (the former 'team' position) gets no commission record and no balance."""
+    assert _run(c, lambda: db.commissions.count_documents({"order_id": order["id"], "user_id": tree["team"]["id"]})) == 0
+    w = _run(c, lambda: db.wallets.find_one({"user_id": tree["team"]["id"]}, {"_id": 0}))
+    assert w is None or (w.get("available_balance_paise", 0) == 0 and w.get("pending_balance_paise", 0) == 0), w
 
 
 def _commissions(c, order_id):
@@ -208,7 +217,7 @@ def test_the_releases_of_a_partial_refund_are_each_finished_once_after_a_crash(c
     _release(c)
     assert _seller_amounts(c, t) == (15000, 0, 15000)
     assert _run(c, lambda: db.wallets.find_one({"user_id": t["referrer"]["id"]}))["available_balance_paise"] == 5000
-    assert _run(c, lambda: db.wallets.find_one({"user_id": t["team"]["id"]}))["available_balance_paise"] == 2500
+    _team_has_nothing(c, t, order)
     _assert_consistent(c)
 
 
@@ -225,7 +234,7 @@ def test_a_refund_interrupted_between_commissions_resumes_without_clawing_back_t
     assert event["status"] == "processing"                              # not completed: the refund is still open
     monkeypatch.undo()
     result = _refund(c, order["id"], PARTIAL_P / 100, reference="RR")
-    assert result["reversed"] == 3
+    assert result["reversed"] == 2                                      # seller and referrer: no team commission exists
     assert _seller_amounts(c, t) == (15000, 0, 15000)
     assert _run(c, lambda: db.orders.find_one({"id": order["id"]}, {"refunded_paise": 1}))["refunded_paise"] == PARTIAL_P
     _assert_consistent(c)
@@ -297,7 +306,7 @@ def test_concurrent_release_and_partial_refund_end_in_the_same_correct_balances(
     _run(c, both)
     _release(c)
     assert _seller_amounts(c, t) == (15000, 0, 15000)                  # whichever ran first, the result is identical
-    assert _run(c, lambda: db.wallets.find_one({"user_id": t["team"]["id"]}))["available_balance_paise"] == 2500
+    _team_has_nothing(c, t, order)
     assert all(_op_rows(c, f"release:{r['id']}") <= 1 for r in _commissions(c, order["id"]))
     _assert_consistent(c)
 
@@ -314,7 +323,8 @@ def test_an_open_refund_case_holds_the_remainder_and_releases_it_once_resolved(c
     _run(c, lambda: shop_routes.reverse_order_financials(order["id"], reference="OPEN", refund_amount=PARTIAL_P / 100,
                                                          case_id=case_id))
     result = _release(c)
-    assert result["held"] >= 3
+    assert result["held"] >= 2                                          # this order's seller and referrer commissions
+    assert len(_commissions(c, order["id"])) == 2
     assert all(r["status"] == "PARTIALLY_REVERSED" for r in _commissions(c, order["id"]))
     assert _seller_amounts(c, t) == (0, 15000, 0)
     _run(c, lambda: db.refund_cases.update_one({"id": case_id}, {"$set": {"status": "resolved"}}))

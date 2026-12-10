@@ -10,6 +10,7 @@ import { useCart } from "@/context/CartContext";
 import { API } from "@/lib/api";
 import { pressable } from "@/components/motion";
 import { MerchSections } from "@/components/MerchSections";
+import { CampaignBanners } from "@/components/CampaignBanners";
 
 export default function Products() {
   const { t, lang } = useI18n();
@@ -103,6 +104,7 @@ export default function Products() {
           {res && <span className="ml-auto text-xs text-muted2">{res.total} products</span>}
         </div>
       )}
+      {browsing && <CampaignBanners />}
       {browsing && <MerchSections />}
       <div className="no-scrollbar -mx-4 flex gap-2.5 overflow-x-auto px-4 pb-1">
         {["all", ...cats.map((c) => c.name)].map((c) => (

@@ -24,6 +24,7 @@ os.environ.pop("ADMIN_EMAIL", None)
 
 from fastapi.testclient import TestClient  # noqa: E402
 import server  # noqa: E402
+from homegenie_sharing import issue_token  # noqa: E402  (OD-P08-01: orders carry a signed referral token)
 import db_indexes  # noqa: E402
 import ledger  # noqa: E402
 import eligibility  # noqa: E402
@@ -71,7 +72,7 @@ def c():
 def _order(c, items=(("peA", 1),), ref="HG140001"):
     """An online order with OUR Razorpay attempt recorded exactly as razorpay_create_order records it (no gateway call)."""
     o = c.post("/api/orders", json={"items": [{"product_id": p, "quantity": q} for p, q in items], "address": ADDR, "payment_method": "online",
-                                    **({"seller_ref": ref} if ref else {})}, headers=_hdr("cust")).json()
+                                    **({"attribution_token": issue_token(ref=ref)} if ref else {})}, headers=_hdr("cust")).json()
     _n["i"] += 1
     gid = f"order_rzp_b14_{_n['i']}"
     _run(c, lambda: db.payment_transactions.insert_one({"id": new_id(), "session_id": gid, "order_id": o["id"], "user_id": o["user_id"],

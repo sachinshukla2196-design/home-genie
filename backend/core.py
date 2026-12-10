@@ -249,7 +249,7 @@ DEFAULT_SETTINGS = {
     # HOME GENIES commission plan (percent of product price, before GST)
     "commission_direct_pct": 30.0,
     "commission_referral_pct": 10.0,
-    "commission_team_pct": 5.0,
+    "commission_team_pct": 0.0,          # retired 2026-12-10: never read by the commission engine
     # HomeGenie Points
     "return_window_days": 7,
     "point_value": 1.0,

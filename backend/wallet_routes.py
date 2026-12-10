@@ -348,8 +348,9 @@ async def dashboard(user: dict = Depends(get_current_user)):
     ref_count = await db.referral_relationships.count_documents({"sponsor_id": user["id"]})
     sales_count = await db.orders.count_documents({"seller_user_id": user["id"], "payment_status": "paid"})
     pending_comm = sum(c.get("amount", 0.0) for c in commissions if c.get("status") == "PENDING")
-    team_sales = sum(c.get("amount", 0.0) for c in commissions
-                     if c.get("type") in ("COMMISSION_REFERRAL", "COMMISSION_TEAM"))
+    referral_comm = sum(c.get("amount", 0.0) for c in commissions if c.get("type") == "COMMISSION_REFERRAL")
+    # team commission was retired on 2026-12-10; records credited before then are shown separately, as history
+    legacy_team = sum(c.get("amount", 0.0) for c in commissions if c.get("type") == "COMMISSION_TEAM")
     txns = await db.wallet_transactions.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(5)
     notif = await db.notifications.find({"user_id": user["id"], **LIVE_NOTIFICATION}, {"_id": 0}).sort("created_at", -1).to_list(5)
 
@@ -368,11 +369,12 @@ async def dashboard(user: dict = Depends(get_current_user)):
                    "total_earned": wallet["total_earned"], "total_withdrawn": wallet["total_withdrawn"]},
         "stats": {"total_income": total_income, "today_income": today_income, "total_orders": total_orders,
                   "referral_count": ref_count, "sales_count": sales_count,
-                  "pending_commission": round(pending_comm, 2), "team_commission": round(team_sales, 2)},
+                  "pending_commission": round(pending_comm, 2), "referral_commission": round(referral_comm, 2),
+                  "legacy_team_commission": round(legacy_team, 2)},
         "badge": await __import__("badges").monthly_badge(user["id"]),
         "plan": {"direct_pct": settings.get("commission_direct_pct", 30.0),
                  "referral_pct": settings.get("commission_referral_pct", 10.0),
-                 "team_pct": settings.get("commission_team_pct", 5.0),
+                 "team_commission": "retired",
                  "return_window_days": settings.get("return_window_days", 7),
                  "point_value": settings.get("point_value", 1.0),
                  "withdrawal_enabled": settings.get("points_withdrawal_enabled", True)},

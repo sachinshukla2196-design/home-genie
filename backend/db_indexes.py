@@ -184,6 +184,25 @@ SPECS = [
     {"coll": "counters", "keys": [("id", 1)], "name": "counters_id_unique", "unique": True},
     {"coll": "cron_runs", "keys": [("run_id", 1)], "name": "cron_runs_run_id_unique", "unique": True},
     {"coll": "kyc_records", "keys": [("user_id", 1)], "name": "kyc_records_user_unique", "unique": True},
+    # Programme 08: marketing studio and HomeGenie product sharing
+    {"coll": "marketing_campaigns", "keys": [("id", 1)], "name": "marketing_campaigns_id_unique", "unique": True},
+    {"coll": "marketing_campaigns", "keys": [("coupon_lock", 1)], "name": "marketing_campaigns_coupon_lock_unique", "unique": True,
+     "partialFilterExpression": PARTIAL_STR("coupon_lock")},
+    {"coll": "marketing_campaigns", "keys": [("status", 1), ("starts_at", 1)], "name": "marketing_campaigns_status_starts"},
+    {"coll": "campaign_events", "keys": [("campaign_id", 1), ("kind", 1)], "name": "campaign_events_campaign_kind"},
+    {"coll": "hg_links", "keys": [("code", 1)], "name": "hg_links_code_unique", "unique": True},
+    {"coll": "hg_links", "keys": [("owner_user_id", 1), ("product_id", 1)], "name": "hg_links_owner_product_unique", "unique": True},
+    {"coll": "hg_link_visits", "keys": [("code", 1)], "name": "hg_link_visits_code"},
+    {"coll": "customer_attributions", "keys": [("customer_id", 1)], "name": "customer_attributions_one_active", "unique": True,
+     "partialFilterExpression": {"status": "active"}},
+    {"coll": "orders", "keys": [("marketing.link_code", 1)], "name": "orders_marketing_link", "sparse": True},
+    {"coll": "orders", "keys": [("marketing.campaign_id", 1)], "name": "orders_marketing_campaign", "sparse": True},
+    {"coll": "marketing_consents", "keys": [("subject_user_id", 1), ("at", -1)], "name": "marketing_consents_subject_at"},
+    # OD-P08-01 / OD-P08-02 follow-up: a customer's attribution history (the "link opened during an earlier window" check) and
+    # the sweep of expired coupon holds. Lookups only; neither is a uniqueness guarantee.
+    {"coll": "customer_attributions", "keys": [("customer_id", 1), ("holds_until", -1)], "name": "customer_attributions_customer_until"},
+    {"coll": "coupon_redemptions", "keys": [("campaign_id", 1), ("status", 1), ("hold_expires_at", 1)],
+     "name": "coupon_redemptions_campaign_hold"},
 ]
 
 # Indexes that a spec replaces. Dropped only after the replacement is confirmed safe to create (no duplicates). A legacy index with

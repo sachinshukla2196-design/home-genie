@@ -84,3 +84,38 @@ GitHub → Actions → "Deploy frontend to Vercel" → Run workflow (or `vercel 
   configured" (see `deploy/ENVIRONMENT.md`, `IMAGE_STORAGE_PROVIDER`).
 Open launch-blocking owner decisions (29, `HOME_GENIES_OWNER_DECISION_REGISTER.md`), P03-A03 (cash-on-delivery collection on a
 cancelled order — detected by reconciliation), VG-07 (production behaviour never verified — this runbook's step 5 is the first check).
+
+## Programme 08 — Marketing Studio and HomeGenie sharing (2026-12-08, uncommitted; applies once released)
+- **Indexes:** thirteen new specs in `db_indexes.SPECS` (`marketing_campaigns_id_unique`, `marketing_campaigns_coupon_lock_unique`,
+  `marketing_campaigns_status_starts`, `campaign_events_campaign_kind`, `hg_links_code_unique`, `hg_links_owner_product_unique`,
+  `hg_link_visits_code`, `customer_attributions_one_active`, `customer_attributions_customer_until`, `coupon_redemptions_campaign_hold`,
+  `orders_marketing_link`, `orders_marketing_campaign`, `marketing_consents_subject_at`) are created by the same step 2
+  (`vendor_foundation_migrate.py --apply`). Until they exist, creating HomeGenie links, saving a referral to a customer account and
+  creating / approving campaigns return 503 (`money_guard` areas `attribution`, `marketing`); an order that would save a NEW referral is
+  refused (503) like any money write, other orders and browsing are unaffected. After step 2, `post_report.json` → `money_protection` must list both areas as writable.
+- **No data migration.** New collections are written by the app; existing orders are untouched (`orders.marketing` appears on new orders
+  that used a tracked link or a live campaign banner).
+- **Environment:** do NOT set `MARKETING_DEMO_CATALOGUE` in production. `scripts/marketing_demo.py` refuses any database other than a
+  local `*_test` one on 127.0.0.1:27018.
+- **Attribution rule (OD-P08-01, owner-approved 2026-12-08):** the first valid HomeGenie link wins for 15 days from when it was
+  opened (`homegenie_sharing.ATTRIBUTION_WINDOW`; no setting or screen changes it). Release notes: codes held by browsers before this
+  release have no signed time and are ignored (those visitors must open a link again); app versions cached from before the release send
+  bare codes and get no attribution until they reload. Referral tokens are signed with a key derived from `JWT_SECRET`: rotating it
+  invalidates tokens not yet saved to an account (saved attributions are unaffected).
+- **Coupons:** campaigns with coupons can be approved and published, but coupon checkout is disabled (`COUPON_CHECKOUT_ENABLED = False`):
+  an order carrying a coupon is refused with a clear message, until OD-P08-02 (a)–(f) are answered. Tell the marketing team so no
+  customer is promised a discount at checkout, and HomeGenies are not asked to share coupons yet.
+- **Verify after deploy:** open `/admin/marketing` (list loads, "Coupons cannot be applied" note visible); as an active HomeGenie open
+  `/app/studio` and create one link; open `/s/<code>` in a private window (lands on sign-in, then the product).
+
+## Product alignment (2026-12-10, uncommitted; applies once released)
+- **No migration and no index.** Nothing is written to existing records by the release.
+- **Team commission retired:** after release no order creates a team commission, whatever `commission_team_pct` holds. The stored
+  production value (5) is left as it is and is ignored; a finance admin MAY set it to 0 in Admin → Settings for tidiness (any other value
+  is refused). Do not change it by a database script. Legacy PENDING team commissions stop being released by the points cron and by
+  "release now" (each cron run reports `legacy_team_held`); refunds still reverse them. Tell finance and support before release, and
+  tell affected HomeGenies once the owner has answered OD-ALIGN-03. Team points already released are untouched.
+- **Coupons:** single-use now means once per customer. A coupon created earlier as single-use keeps its stored limits (total 1). Coupon
+  checkout stays disabled. A campaign can be opened to HomeGenie sharing only after it is published, by super_admin / admin with a reason.
+- **Verify after deploy:** as a non-active HomeGenie open `/app/dashboard` (activation card), add ₹2,500+ to the cart (note says the order
+  is large enough), open `/app/learn`; as an active HomeGenie open `/app/studio` → Promotions; Dashboard shows no team tile.

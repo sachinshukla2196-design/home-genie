@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/PageHeader";
 import { pressable } from "@/components/motion";
 import { useI18n } from "@/context/I18nContext";
 import { useCart } from "@/context/CartContext";
+import { CartActivationNote } from "@/components/ActivationCard";
 
 export default function Cart() {
   const { t, lang } = useI18n();
@@ -65,6 +66,7 @@ export default function Cart() {
             <p className="text-xs text-muted2" data-testid="cart-gst-note">All prices include GST. Your invoice shows the GST breakdown.</p>
             <div className="my-2 border-t border-brand-50" />
             <Row label={t("order.total")} value={money(total)} bold />
+            <CartActivationNote items={items} />
           </div>
           <motion.div {...pressable} className="mt-6">
             <Button onClick={() => navigate("/app/checkout")} className="hg-btn h-11 w-full rounded-full px-6" data-testid="cart-checkout-btn">

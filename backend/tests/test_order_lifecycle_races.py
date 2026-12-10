@@ -16,6 +16,7 @@ os.environ.pop("ADMIN_EMAIL", None)
 
 from fastapi.testclient import TestClient  # noqa: E402
 import server  # noqa: E402
+from homegenie_sharing import issue_token  # noqa: E402  (OD-P08-01: orders carry a signed referral token)
 import db_indexes  # noqa: E402
 import shop_routes  # noqa: E402
 import stock  # noqa: E402
@@ -80,7 +81,7 @@ def _product(c, vendor=True):
 def _order(c, pid, qty=2, method="online", seller=True):
     body = {"items": [{"product_id": pid, "quantity": qty}], "address": ADDR, "payment_method": method}
     if seller:
-        body["seller_ref"] = "LCSELL"
+        body["attribution_token"] = issue_token(ref="LCSELL")
     r = c.post("/api/orders", json=body, headers=_hdr(S["cust"]["id"]))
     assert r.status_code == 200, r.text
     return r.json()

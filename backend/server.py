@@ -43,7 +43,7 @@ async def public_settings():
     return {
         "commission_direct_pct": s.get("commission_direct_pct"),
         "commission_referral_pct": s.get("commission_referral_pct"),
-        "commission_team_pct": s.get("commission_team_pct"),
+        "team_commission": "retired",                # 2026-12-10: no team / downline commission (commission.py)
         "return_window_days": s.get("return_window_days"),
         "point_value": s.get("point_value"),
         "cod_enabled": s.get("cod_enabled"),
@@ -90,6 +90,7 @@ import governance_routes
 app.include_router(governance_routes.router)
 import activation_routes
 app.include_router(activation_routes.router)
+app.include_router(activation_routes.me_router)   # the member's own activation status (read-only)
 import vendor_onboarding  # noqa: E402
 app.include_router(vendor_onboarding.router)
 import contact_change  # noqa: E402
@@ -114,6 +115,10 @@ import merchandising  # noqa: E402  (Batch 13, Phase 10: merchandising)
 app.include_router(merchandising.router)
 import payment_events  # noqa: E402  (Batch 14: payment webhook reconciliation)
 app.include_router(payment_events.router)
+import marketing_studio  # noqa: E402  (Programme 08: admin marketing studio)
+app.include_router(marketing_studio.router)
+import homegenie_sharing  # noqa: E402  (Programme 08: HomeGenie product sharing and earnings)
+app.include_router(homegenie_sharing.router)
 
 _cors_raw = os.environ.get("CORS_ALLOWED_ORIGINS") or os.environ.get("CORS_ORIGINS", "")
 _cors = [o.strip() for o in _cors_raw.split(",") if o.strip() and o.strip() != "*"]
