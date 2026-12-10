@@ -400,3 +400,21 @@ Note: `backend/vercel.json` already has 2 crons; Vercel plan limits on cron coun
 | Consent | `users.marketing_consent` + `marketing_consents` evidence; Offers inbox separate from notifications | In-app only; nothing is sent. |
 | Referral page copy (risk 7) | Relabelled as an invitation that earns nothing (B-034) | — |
 | Demo | `marketing_demo_products` (separate collection), only with `MARKETING_DEMO_CATALOGUE=1` and no real product | — |
+
+## Commission correction work order (2026-12-10, later, uncommitted): vendor proposals and sharing
+
+- **Vendor-proposed promotions are built.** Code: `backend/vendor_promotions.py`, the vendor page `/vendor/promotions` and the
+  admin page `/admin/vendor-promotions`. The flow is:
+  - draft → submitted → approved | rejected | changes_requested, and a vendor can withdraw.
+  - Proposals come from the vendor owner only, for the vendor's own products or one category it sells in.
+  - Funding terms are frozen by a hash on submit, and approval binds to that version.
+  - Approval needs `super_admin` or `accounts_admin` and a reason. Reject and "changes requested" need a reason (`admin` can do
+    these too).
+  - An approved proposal becomes ONE campaign draft, which then goes through the normal maker-checker publishing.
+  - This scheme is kept separate from admin coupons.
+- **The discount is never applied at checkout.** `COUPON_CHECKOUT_ENABLED = False` is unchanged; OD-P08-02 (a), (c), (d) and
+  partial refunds remain open.
+- **HomeGenie sharing.** A HomeGenie sees and shares a campaign only after it is PUBLISHED **and** an admin has explicitly enabled
+  sharing with a reason. The HomeGenie panel shows these under "My promotions".
+- **Attribution.** Programme 08's "first valid link opened wins" (OD-P08-01) was replaced by the founder's purchase-winner rule.
+  See [HOME_GENIES_COMMISSION_CORRECTION_AND_MARKETPLACE_ALIGNMENT.md](HOME_GENIES_COMMISSION_CORRECTION_AND_MARKETPLACE_ALIGNMENT.md) §2.

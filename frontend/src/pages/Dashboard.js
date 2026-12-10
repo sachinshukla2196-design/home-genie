@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
   Coins, Package, ShoppingBag, Share2, LifeBuoy, User, ArrowRight,
-  Sparkles, CheckCircle2, Trophy, ChevronRight, TrendingUp,
+  Sparkles, CheckCircle2, ChevronRight,
   ArrowUpRight, ArrowDownRight, BookOpen,
 } from "lucide-react";
 import { EmptyState } from "@/components/EmptyState";
@@ -12,12 +12,13 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useI18n } from "@/context/I18nContext";
 import { useAuth } from "@/context/AuthContext";
 import { API } from "@/lib/api";
-import { Stagger, StaggerItem, CountUp, ProgressBar, pressable } from "@/components/motion";
+import { Stagger, StaggerItem, pressable } from "@/components/motion";
 import { SectionCard } from "@/components/PageHeader";
 import { HomeGeniePerformance } from "@/components/HomeGeniePerformance";
 import { MerchSections } from "@/components/MerchSections";
 import { CampaignBanners } from "@/components/CampaignBanners";
 import { ActivationCard } from "@/components/ActivationCard";
+import { LearnLinks, MyMilestones, MyPoints, MyPromotions, MyRewards, PanelNav, PurchaseBenefit, ShareEarn, StatusBenefits } from "@/components/HomeGeniePanel";
 
 export default function Dashboard() {
   const { t } = useI18n();
@@ -25,11 +26,13 @@ export default function Dashboard() {
   const navigate = useNavigate();
   const [d, setD] = useState(null);
   const [featured, setFeatured] = useState([]);
+  const [earn, setEarn] = useState(null);
 
   useEffect(() => {
     API.get("/dashboard").then(({ data }) => setD(data)).catch(() => {});
+    if (user?.role === "distributor") API.get("/homegenie/earnings").then(({ data }) => setEarn(data)).catch(() => {});
     API.get("/products").then(({ data }) => setFeatured((data || []).slice(0, 8))).catch(() => {});
-  }, []);
+  }, [user?.role]);
 
   const sym = d?.settings?.currency_symbol || "₹";
   const money = (v) => `${sym}${Number(v || 0).toLocaleString("en-IN")}`;
@@ -67,7 +70,10 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* Approval status */}
+      <PanelNav />
+
+      {/* A. My HomeGenie status */}
+      <section id="hg-status" className="scroll-mt-24 space-y-5" aria-label={t("hgp.a.title")}>
       {!approved ? (
         <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
           className="relative overflow-hidden rounded-3xl hg-violet p-6 sm:p-8" data-testid="pending-banner">
@@ -89,120 +95,31 @@ export default function Dashboard() {
       )}
 
       {!approved && <ActivationCard />}
+      <StatusBenefits plan={d.plan} />
+      </section>
 
-      {/* Points hero (app style) */}
-      <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }}
-        className="hg-hero hg-sheen relative overflow-hidden rounded-3xl p-6 sm:p-7" data-testid="points-hero">
-        <span className="hg-orb -right-10 -top-12 h-40 w-40 bg-hg-pink/30" />
-        <span className="hg-orb -bottom-16 -left-10 h-40 w-40 bg-hg-violet/40" />
-        <div className="flex items-start justify-between gap-3">
-          <div className="text-sm font-medium uppercase tracking-wider text-white/80">{t("wallet.available")}</div>
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/30 bg-white/15 px-3.5 py-1.5 text-sm font-semibold" data-testid={d.badge?.badge ? "badge-earned" : "badge-none"}>
-            <Trophy size={15} /> {d.badge?.badge || t("badge.none")}
-          </span>
-        </div>
-        <div className="mt-1 font-display text-5xl font-bold tabular-nums" data-testid="stat-points-available"><CountUp value={d.wallet.available_balance} /></div>
-        <div className="mt-1 text-sm text-white/85">{t("wallet.pending")}: {pts(d.wallet.pending_balance)}</div>
-        <button onClick={() => navigate("/app/rewards")} className="group mt-5 block w-full text-left" data-testid="badge-card">
-          <div className="flex items-center justify-between gap-3 text-sm text-white/90">
-            <span>{t("badge.sales")}</span>
-            <span className="whitespace-nowrap font-semibold" data-testid="badge-sales">{money(d.badge?.sales_value)}{d.badge?.next_target ? ` / ${money(d.badge.next_target)}` : ""}</span>
-          </div>
-          <div className="mt-2 flex items-center gap-2">
-            <div className="flex-1"><ProgressBar pct={d.badge?.progress_pct || 0} trackClassName="bg-white/20" testid="badge-progress" /></div>
-            <ChevronRight size={20} className="text-white/80 transition-transform duration-300 group-hover:translate-x-1" />
-          </div>
-          {d.badge?.next_badge && <div className="mt-2 text-sm font-medium text-hg-gold" data-testid="badge-next">{money(d.badge.remaining)} {t("badge.toGo")} · {d.badge.next_badge}</div>}
-        </button>
-      </motion.div>
+      {/* B. My direct-purchase benefit (30% on the member's own eligible purchases) */}
+      <section id="hg-benefit" className="scroll-mt-24"><PurchaseBenefit earnings={earn} active={approved} plan={d.plan} /></section>
 
-      {/* Batch 13 (HG-03): figures from the metrics endpoint, traceable to orders, commissions and withdrawals */}
-      <HomeGeniePerformance />
+      {/* C. Share & Earn (10% referral commission on purchases through the member's links) */}
+      <section id="hg-share" className="scroll-mt-24">
+        <ShareEarn earnings={earn} plan={d.plan}><HomeGeniePerformance /></ShareEarn>
+      </section>
 
-      {/* Featured products — real catalogue only */}
-      {featured.length > 0 && (
-        <div data-testid="featured-products">
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="flex items-center gap-2.5 font-display text-lg font-semibold text-ink"><span className="hg-icon-chip !h-9 !w-9 !rounded-xl"><ShoppingBag size={18} /></span> {t("nav.products")}</h3>
-            <button onClick={() => navigate("/app/products")} className="group flex items-center gap-1 rounded-full px-2 py-1 text-sm font-medium text-hg-lavender hover:bg-brand-50">{t("cta.viewAll")} <ChevronRight size={16} className="transition-transform group-hover:translate-x-0.5" /></button>
-          </div>
-          <Stagger className="no-scrollbar -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-3 pt-1">
-            {featured.map((p) => {
-              const off = p.mrp > p.selling_price ? Math.round((1 - p.selling_price / p.mrp) * 100) : 0;
-              return (
-                <StaggerItem as="button" key={p.id} {...pressable} onClick={() => navigate(`/app/products/${p.id}`)} className="hg-card hg-lift group w-44 shrink-0 snap-start overflow-hidden text-left" data-testid={`featured-${p.sku}`}>
-                  <div className="relative aspect-[4/3] overflow-hidden bg-brand-50">
-                    {p.images?.[0] && <img src={p.images[0]} alt={p.name} loading="lazy" className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-110" />}
-                    <span className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/35 to-transparent" />
-                    {off > 0 && <span className="hg-off-badge absolute right-2 top-2 rounded-lg px-2 py-0.5 text-xs font-bold shadow-sm">-{off}%</span>}
-                  </div>
-                  <div className="p-3">
-                    <div className="line-clamp-1 text-sm font-medium text-ink">{p.name}</div>
-                    <div className="mt-1 flex items-baseline gap-1.5">
-                      <span className="font-semibold text-hg-lavender">{money(p.selling_price)}</span>
-                      {off > 0 && <span className="text-xs text-muted2 line-through">{money(p.mrp)}</span>}
-                    </div>
-                  </div>
-                </StaggerItem>
-              );
-            })}
-          </Stagger>
-        </div>
-      )}
+      {/* D. My promotions */}
+      <section id="hg-promos" className="scroll-mt-24"><MyPromotions /></section>
 
-      <motion.button {...pressable} onClick={() => navigate("/app/studio")} className="hg-orange hg-sheen group relative flex w-full items-center gap-4 overflow-hidden rounded-3xl p-5 text-left" data-testid="share-banner">
-        <span className="hg-orb -right-6 -top-8 h-28 w-28 bg-white/25" />
-        <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white/20 ring-1 ring-white/25 transition-transform duration-300 group-hover:-rotate-6 group-hover:scale-105"><Share2 size={26} /></span>
-        <span className="min-w-0 flex-1">
-          <span className="block text-lg font-semibold">{t("rewards.shareTitle")}</span>
-          <span className="block text-sm text-white/85">{t("rewards.shareSub")}</span>
-        </span>
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 transition-transform duration-300 group-hover:translate-x-1"><ChevronRight size={20} /></span>
-      </motion.button>
+      {/* E. My points */}
+      <section id="hg-points" className="scroll-mt-24"><MyPoints /></section>
 
-      {/* Commission — live rules */}
-      <SectionCard title={t("plan.title")} icon={TrendingUp} testid="commission-card">
-        <Stagger className="grid gap-3 sm:grid-cols-2">
-          {[
-            { k: "plan.direct", v: d.plan?.direct_pct, id: "direct" },
-            { k: "plan.referral", v: d.plan?.referral_pct, id: "referral" },
-          ].map((x) => (
-            <StaggerItem key={x.k} className="hg-tile p-4" data-testid={`plan-${x.id}`}>
-              <div className="font-display text-2xl font-semibold tabular-nums text-hg-violet dark:text-hg-lavender">{Number(x.v || 0)}%</div>
-              <div className="mt-1 text-sm text-muted2">{t(x.k)}</div>
-            </StaggerItem>
-          ))}
-        </Stagger>
-        <ul className="mt-4 space-y-1.5 text-xs text-muted2">
-          <li className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-hg-lavender" /><span>{t("plan.base")}</span></li>
-          <li className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-hg-lavender" /><span>{t("plan.release")} ({d.plan?.return_window_days} {t("common.days")})</span></li>
-          <li className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-hg-lavender" /><span>{t("plan.rules")}</span></li>
-          <li className="flex gap-2" data-testid="plan-team-retired"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-hg-lavender" /><span>{t("plan.noTeam")}</span></li>
-        </ul>
-        <div className="mt-4 grid gap-3 sm:grid-cols-3">
-          <div className="hg-tile min-w-0 p-3.5" data-testid="my-sales">
-            <div className="text-xs uppercase tracking-wide text-muted2">{t("dash.mySales")}</div>
-            <div className="mt-1 font-display text-lg font-semibold tabular-nums text-ink">{d.stats.sales_count ?? 0}</div>
-          </div>
-          <div className="hg-tile min-w-0 p-3.5" data-testid="pending-commission">
-            <div className="text-xs uppercase tracking-wide text-muted2">{t("dash.pendingCommission")}</div>
-            <div className="mt-1 font-display text-lg font-semibold tabular-nums text-hg-gold">{pts(d.stats.pending_commission)}</div>
-          </div>
-          <div className="hg-tile min-w-0 p-3.5" data-testid="referral-commission">
-            <div className="text-xs uppercase tracking-wide text-muted2">{t("dash.referralCommission")}</div>
-            <div className="mt-1 font-display text-lg font-semibold tabular-nums text-ink">{pts(d.stats.referral_commission)}</div>
-          </div>
-        </div>
-        {Number(d.stats.legacy_team_commission || 0) > 0 && (
-          <p className="mt-3 text-xs text-muted2" data-testid="legacy-team-commission">{t("dash.legacyTeam", { pts: pts(d.stats.legacy_team_commission) })}</p>
-        )}
-      </SectionCard>
+      {/* F. My milestones */}
+      <section id="hg-milestones" className="scroll-mt-24"><MyMilestones badge={d.badge} /></section>
 
-      {/* Points note */}
-      <SectionCard title={t("dash.pointsTitle")} icon={Coins} testid="points-card">
-        <p className="text-sm text-muted2">{t("withdraw.note")}</p>
-        <p className="mt-3 inline-flex rounded-full bg-hg-violet/15 px-3 py-1 text-xs font-medium text-hg-violet ring-1 ring-hg-lavender/25 dark:text-hg-lavender">{t("wallet.rate")}</p>
-      </SectionCard>
+      {/* G. My rewards */}
+      <section id="hg-rewards" className="scroll-mt-24"><MyRewards /></section>
+
+      {/* H. Learn */}
+      <section id="hg-learn" className="scroll-mt-24"><LearnLinks /></section>
 
       <div className="grid gap-5">
         {/* Quick actions */}
@@ -253,7 +170,7 @@ export default function Dashboard() {
                       <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ring-1 ${credit ? "bg-hg-success/15 text-hg-success ring-hg-success/25" : "bg-danger/10 text-danger ring-danger/25"}`}>
                         {credit ? <ArrowUpRight size={16} /> : <ArrowDownRight size={16} />}
                       </span>
-                      <div className="min-w-0"><div className="truncate font-medium capitalize text-ink">{tx.type.replace(/_/g, " ")}</div><div className="text-xs text-muted2">{(tx.created_at || "").slice(0, 10)}</div></div>
+                      <div className="min-w-0"><div className="truncate font-medium text-ink">{t(`txn.${tx.type}`) === `txn.${tx.type}` ? tx.type.replace(/_/g, " ").toLowerCase() : t(`txn.${tx.type}`)}</div><div className="text-xs text-muted2">{(tx.created_at || "").slice(0, 10)}</div></div>
                     </div>
                     <div className={`shrink-0 font-display font-semibold tabular-nums ${credit ? "text-hg-success" : "text-danger"}`}>{credit ? "+" : "-"}{pts(tx.amount)}</div>
                   </StaggerItem>
@@ -263,6 +180,36 @@ export default function Dashboard() {
           )}
         </SectionCard>
       </div>
+
+      {/* Featured products — real catalogue only */}
+      {featured.length > 0 && (
+        <div data-testid="featured-products">
+          <div className="mb-3 flex items-center justify-between">
+            <h3 className="flex items-center gap-2.5 font-display text-lg font-semibold text-ink"><span className="hg-icon-chip !h-9 !w-9 !rounded-xl"><ShoppingBag size={18} /></span> {t("nav.products")}</h3>
+            <button onClick={() => navigate("/app/products")} className="group flex items-center gap-1 rounded-full px-2 py-1 text-sm font-medium text-hg-lavender hover:bg-brand-50">{t("cta.viewAll")} <ChevronRight size={16} className="transition-transform group-hover:translate-x-0.5" /></button>
+          </div>
+          <Stagger className="no-scrollbar -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-3 pt-1">
+            {featured.map((p) => {
+              const off = p.mrp > p.selling_price ? Math.round((1 - p.selling_price / p.mrp) * 100) : 0;
+              return (
+                <StaggerItem as="button" key={p.id} {...pressable} onClick={() => navigate(`/app/products/${p.id}`)} className="hg-card hg-lift group w-44 shrink-0 snap-start overflow-hidden text-left" data-testid={`featured-${p.sku}`}>
+                  <div className="relative aspect-[4/3] overflow-hidden bg-brand-50">
+                    {p.images?.[0] && <img src={p.images[0]} alt={p.name} loading="lazy" className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-110" />}
+                    {off > 0 && <span className="hg-off-badge absolute right-2 top-2 rounded-lg px-2 py-0.5 text-xs font-bold shadow-sm">-{off}%</span>}
+                  </div>
+                  <div className="p-3">
+                    <div className="line-clamp-1 text-sm font-medium text-ink">{p.name}</div>
+                    <div className="mt-1 flex items-baseline gap-1.5">
+                      <span className="font-semibold text-hg-lavender">{money(p.selling_price)}</span>
+                      {off > 0 && <span className="text-xs text-muted2 line-through">{money(p.mrp)}</span>}
+                    </div>
+                  </div>
+                </StaggerItem>
+              );
+            })}
+          </Stagger>
+        </div>
+      )}
     </div>
   );
 }

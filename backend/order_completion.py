@@ -81,8 +81,10 @@ async def complete_paid_order(order_or_id, request=None, source: str = "", notif
     plan = await db.commission_plans.find_one({"_id": oid}, {"_id": 1})
     refunded = int(order.get("refunded_paise") or 0) > 0 or order.get("payment_status") == "partially_refunded"
     seller = order.get("seller_user_id") and order.get("seller_user_id") != order.get("user_id")
+    # v2: an active HomeGenie's own purchase earns the direct-purchase benefit even without a link HomeGenie
+    benefit = order.get("commission_model") == "v2" and order.get("hg_benefit_at_order") is True
     from cod_rules import collection_is_proven
-    would_earn = seller and (order.get("payment_method") != "cod" or collection_is_proven(order))
+    would_earn = (seller or benefit) and (order.get("payment_method") != "cod" or collection_is_proven(order))
     if refunded and plan is None and would_earn and not order.get("commissions_paid"):
         if not dry_run:
             await db.orders.update_one({"id": oid}, {"$set": {"completion_blocked": "refunded_before_commission_plan"}})
@@ -131,8 +133,9 @@ async def completion_audit(limit_report: int = 200) -> dict:
     q = {"payment_status": {"$in": list(PAID)}, "needs_refund": {"$ne": True}, "status": {"$ne": "cancelled"}}
     async for o in db.orders.find(q, {"_id": 0, "id": 1, "order_number": 1, "seller_user_id": 1, "user_id": 1, "payment_method": 1,
                                       "commissions_paid": 1, "fulfilments": 1, "cod_collection": 1, "payment_status": 1,
-                                      "cod_excess_paise": 1}).sort("id", 1):
+                                      "cod_excess_paise": 1, "commission_model": 1, "hg_benefit_at_order": 1}).sort("id", 1):
         seller = o.get("seller_user_id") and o.get("seller_user_id") != o.get("user_id")
+        seller = seller or (o.get("commission_model") == "v2" and o.get("hg_benefit_at_order") is True)
         if seller and not o.get("commissions_paid") and len(out["paid_without_plan"]) < limit_report:
             from cod_rules import collection_is_proven
             if o.get("payment_method") != "cod" or collection_is_proven(o):

@@ -22,7 +22,7 @@ from core import db
 from money import mul_pct, paise_of
 from wallet_reconcile import expected_aggregates
 
-COMMISSION_TYPES = ["COMMISSION_DIRECT", "COMMISSION_REFERRAL", "COMMISSION_TEAM"]
+COMMISSION_TYPES = ["COMMISSION_DIRECT", "COMMISSION_REFERRAL", "COMMISSION_TEAM", "HG_PURCHASE_BENEFIT", "HG_LINK_COMMISSION"]
 FIELDS = ("available_balance", "pending_balance", "total_earned", "total_withdrawn")
 
 
@@ -130,8 +130,11 @@ async def classify_order(o: dict) -> dict:
                 "reasons": ["flagged as distributed but no commission records exist and no reason is recorded"],
                 "commission_count": 0, "ledger_rows": len(ledger)}
     seller = o.get("seller_user_id")
-    evidence = await _referral_evidence(seller) if seller else None
-    expected_by_type = {"COMMISSION_REFERRAL": (evidence or {}).get("referrer"), "COMMISSION_TEAM": (evidence or {}).get("team")}
+    v2 = o.get("commission_model") == "v2"
+    # v1 orders: the referral / team recipients come from the seller's referral record. v2 orders pay no inviter and no team:
+    # the purchase benefit belongs to the buyer and the referral commission to the order's (settled) link HomeGenie.
+    evidence = await _referral_evidence(seller) if seller and not v2 else None
+    expected_by_type = {} if v2 else {"COMMISSION_REFERRAL": (evidence or {}).get("referrer"), "COMMISSION_TEAM": (evidence or {}).get("team")}
     for c in comms:
         if c.get("percent") is None:
             status = _worse(status, "unverifiable")
@@ -149,6 +152,15 @@ async def classify_order(o: dict) -> dict:
         if c["type"] == "COMMISSION_DIRECT" and c["user_id"] != seller:
             status = _worse(status, "inconsistent")
             reasons.append("direct commission recipient is not the order's seller")
+        if c["type"] == "HG_LINK_COMMISSION" and c["user_id"] != seller:
+            status = _worse(status, "inconsistent")
+            reasons.append("referral commission recipient is not the order's link HomeGenie")
+        if c["type"] == "HG_PURCHASE_BENEFIT" and c["user_id"] != o.get("user_id"):
+            status = _worse(status, "inconsistent")
+            reasons.append("direct-purchase benefit recipient is not the buyer")
+        if v2 and c["type"] in ("COMMISSION_DIRECT", "COMMISSION_REFERRAL", "COMMISSION_TEAM"):
+            status = _worse(status, "inconsistent")
+            reasons.append(f"{c['type']}: an earlier-rule commission on an order placed under model v2")
         if c["type"] in expected_by_type:
             want = expected_by_type[c["type"]]
             if evidence is None:
@@ -162,7 +174,7 @@ async def classify_order(o: dict) -> dict:
                 status = _worse(status, "inconsistent")
                 reasons.append(f"{c['type']}: recipient differs from the referral record")
     present = {c["type"] for c in comms}
-    if seller and "COMMISSION_DIRECT" not in present:
+    if seller and not v2 and "COMMISSION_DIRECT" not in present:
         status = _worse(status, "unverifiable")
         reasons.append("no direct commission recorded; cannot confirm the seller was eligible at payment time")
     for typ, want in expected_by_type.items():

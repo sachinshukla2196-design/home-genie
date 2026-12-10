@@ -115,7 +115,9 @@ def test_admin_manual_payment_completes(w):
     got = w.get(o["id"])
     assert got["payment_status"] == "paid" and "completion_due" not in got and got["completion"]["outcome"] == "completed"
     assert len(w.ledger(o["id"], "SALE_COLLECTED", "va")) == 1
-    assert w.comms(o["id"]) == []                          # self-purchase: never a commission
+    # model v2: an ACTIVE HomeGenie's own purchase earns exactly one 30 % direct-purchase benefit, to them - no link, no one else
+    assert w.kinds(o["id"]) == [("HG_PURCHASE_BENEFIT", S["seller"]["id"])]
+    assert w.comms(o["id"])[0]["amount_paise"] == 28571    # 30 % of the pre-GST base (Rs 1,000 incl. 5 % GST -> Rs 952.38)
 
 
 def test_cod_collection_completes_without_online_notification(w):
@@ -173,7 +175,7 @@ def test_a_crash_at_any_point_is_finished_by_a_retry_of_the_same_payment(w, monk
     w.run(lambda: shop_routes._process_paid_order(sid))                               # the same payment reported again
     _completed(w, o["id"])
     w.run(lambda: shop_routes._process_paid_order(sid))                               # and again: nothing more happens
-    assert len(w.ledger(o["id"], "SALE_COLLECTED")) == 1 and len(w.comms(o["id"])) == 1
+    assert len(w.ledger(o["id"], "SALE_COLLECTED")) == 1 and w.one_each(o["id"])
     assert _notifications(w, o["id"]) == 1
 
 
@@ -203,7 +205,7 @@ def test_concurrent_completion_calls_have_one_effect(w):
     [t.join() for t in ts]
     w.run(lambda: order_completion.complete_paid_order(o["id"], source="test"))
     _completed(w, o["id"], vendors=("va", "vb"))
-    assert len(w.comms(o["id"])) == 1 and _notifications(w, o["id"]) == 1
+    assert w.one_each(o["id"]) and _notifications(w, o["id"]) == 1
 
 
 def test_a_second_different_payment_is_a_duplicate_not_a_second_completion(w):
@@ -212,7 +214,7 @@ def test_a_second_different_payment_is_a_duplicate_not_a_second_completion(w):
     _pay(w, o, sid=w.tx(o, sid="cs_second_" + o["id"][:8]))
     got = w.get(o["id"])
     assert any(d.get("status") == "refund_due" for d in got.get("duplicate_payments") or [])
-    assert len(w.ledger(o["id"], "SALE_COLLECTED")) == 1 and len(w.comms(o["id"])) == 1
+    assert len(w.ledger(o["id"], "SALE_COLLECTED")) == 1 and w.one_each(o["id"])
 
 
 # ================================================================ orders that must not earn

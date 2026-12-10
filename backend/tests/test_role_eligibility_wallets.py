@@ -14,7 +14,7 @@ os.environ.pop("ADMIN_EMAIL", None)
 
 from fastapi.testclient import TestClient  # noqa: E402
 import server  # noqa: E402
-from homegenie_sharing import issue_token  # noqa: E402  (OD-P08-01: orders carry a signed referral token)
+from homegenie_sharing import issue_token  # noqa: E402  (orders carry a signed referral token; the server decides the winner)
 import admin_routes  # noqa: E402
 import shop_routes  # noqa: E402
 from commission import distribute_sale_commissions, release_due_points  # noqa: E402
@@ -57,7 +57,9 @@ def c():
                 docs += [up, me, d1, d2]
             conv_up = _u("conv_up")
             conv = _u("conv", sponsor=conv_up["id"])
-            docs += [conv_up, conv, _u("conv_d1", sponsor=conv["id"]), _u("buyer"), _u("hg"), _u("fin", "accounts_admin"),
+            # the shopper is a plain customer, so each order's commissions come from the link and role under test only (model v2:
+            # a buyer who is an active HomeGenie would also get the 30 % direct-purchase benefit, tested separately below)
+            docs += [conv_up, conv, _u("conv_d1", sponsor=conv["id"]), _u("buyer", "customer", "red"), _u("hg"), _u("fin", "accounts_admin"),
                      _u("sup", "super_admin"), _u("adm", "admin"), _u("support", "support_admin")]
             await db.users.insert_many(docs)
             await db.kyc_records.insert_one({"user_id": S["hg"], "status": "verified"})
@@ -79,9 +81,12 @@ def _did(c, key):
 
 def _shop(c, ref_key, buyer="buyer"):
     """A real order through POST /api/orders with a share code, then paid and distributed. Each call is an independent shopping
-    journey: under OD-P08-01 the buyer's first valid referral would otherwise keep every later order for 15 days, so the buyer starts
-    with no saved attribution (this suite tests commission eligibility per role and position, not attribution)."""
+    journey: under the purchase-winner rule the buyer's first paid purchase through a link would otherwise keep that HomeGenie for
+    every later order, so the buyer starts with no saved openings and no winner (this suite tests commission eligibility per role
+    and position, not attribution, which test_commission_v2 covers)."""
     _run(c, lambda: db.customer_attributions.delete_many({"customer_id": S[buyer]}))
+    _run(c, lambda: db.attribution_candidates.delete_many({"customer_id": S[buyer]}))
+    _run(c, lambda: db.referral_winners.delete_many({"_id": S[buyer]}))
     r = c.post("/api/orders", json={"items": [{"product_id": "P1", "quantity": 1}], "address": ADDR, "payment_method": "online",
                                     "attribution_token": issue_token(ref=_did(c, ref_key))}, headers=_hdr(S[buyer]))
     assert r.status_code == 200, r.text
@@ -97,29 +102,49 @@ def _comms(c, oid):
     return {(x["type"], x["user_id"]): x for x in _run(c, lambda: db.commissions.find({"order_id": oid}, {"_id": 0}).to_list(10))}
 
 
-# ================================================================ role eligibility, every role in every position
-def test_a_green_distributor_earns_in_the_direct_and_referral_positions_only(c):
+# ================================================================ role eligibility, every role in every position (model v2)
+LINK_10 = 9524           # 10 % of the pre-GST 952.38, in paise
+BENEFIT_30 = 28571       # 30 % of the pre-GST 952.38, in paise
+
+
+def test_a_green_distributor_earns_as_the_link_owner_only_never_as_an_inviter(c):
     o = _shop(c, "green")
-    assert o["seller_user_id"] == S["green"] and ("COMMISSION_DIRECT", S["green"]) in _comms(c, o["id"])
-    assert ("COMMISSION_REFERRAL", S["green"]) in _comms(c, _shop(c, "green_d1")["id"])
-    team_pos = _comms(c, _shop(c, "green_d2")["id"])                         # team commission retired 2026-12-10
-    assert not any(uid == S["green"] for _, uid in team_pos) and not any(t == "COMMISSION_TEAM" for t, _ in team_pos)
+    assert o["seller_user_id"] == S["green"]
+    assert set(_comms(c, o["id"])) == {("HG_LINK_COMMISSION", S["green"])}
+    assert _comms(c, o["id"])[("HG_LINK_COMMISSION", S["green"])]["amount_paise"] == LINK_10
+    as_inviter = _comms(c, _shop(c, "green_d1")["id"])                         # green invited green_d1: green gets nothing
+    assert set(as_inviter) == {("HG_LINK_COMMISSION", S["green_d1"])}
+    as_team = _comms(c, _shop(c, "green_d2")["id"])                            # two levels up: nothing either (no team commission)
+    assert set(as_team) == {("HG_LINK_COMMISSION", S["green_d2"])}
     assert _run(c, lambda: db.commission_plans.find_one({"_id": o["id"]}))["eligibility_rule"] == "distributor_green_v1"
 
 
 @pytest.mark.parametrize("key", ["red", *ROLES])
 def test_ineligible_roles_earn_nothing_new_and_their_share_is_not_redirected(c, key):
-    o = _shop(c, key)                                                        # as share-link seller
+    o = _shop(c, key)                                                        # as share-link owner
     assert o.get("seller_user_id") is None and _comms(c, o["id"]) == {}     # no attribution, so no commission at all
-    ref = _comms(c, _shop(c, f"{key}_d1")["id"])                             # as referrer
-    if key == "red":   # unchanged pre-3B.4 behaviour: the chain stops at a red (non-green) referrer, so no team share either
-        assert set(ref) == {("COMMISSION_DIRECT", S[f"{key}_d1"])}
-    else:              # a green non-distributor referrer is skipped and nothing is redirected; the upline gets nothing (team retired)
-        assert set(ref) == {("COMMISSION_DIRECT", S[f"{key}_d1"])}
-        assert not any(uid == S[f"{key}_up"] for _, uid in ref)
-    assert ref[("COMMISSION_DIRECT", S[f"{key}_d1"])]["amount_paise"] == 28571      # 30% of the pre-GST 952.38
+    ref = _comms(c, _shop(c, f"{key}_d1")["id"])                             # as the inviter of the link owner
+    assert set(ref) == {("HG_LINK_COMMISSION", S[f"{key}_d1"])}             # the inviter never earns; nothing is redirected upwards
+    assert not any(uid in (S[key], S[f"{key}_up"]) for _, uid in ref)
+    assert ref[("HG_LINK_COMMISSION", S[f"{key}_d1"])]["amount_paise"] == LINK_10
     team = _comms(c, _shop(c, f"{key}_d2")["id"])                            # as team
-    assert set(team) == {("COMMISSION_DIRECT", S[f"{key}_d2"]), ("COMMISSION_REFERRAL", S[f"{key}_d1"])}
+    assert set(team) == {("HG_LINK_COMMISSION", S[f"{key}_d2"])}
+
+
+@pytest.mark.parametrize("key", ["red", *ROLES])
+def test_ineligible_roles_get_no_direct_purchase_benefit_on_their_own_orders(c, key):
+    r = c.post("/api/orders", json={"items": [{"product_id": "P1", "quantity": 1}], "address": ADDR, "payment_method": "online"},
+               headers=_hdr(S[key]))
+    if r.status_code != 200:                                                 # some staff roles cannot shop at all: nothing to earn
+        assert r.status_code in (401, 403), r.text
+        return
+    oid = r.json()["id"]
+    assert r.json()["hg_benefit_at_order"] is False
+    _run(c, lambda: db.orders.update_one({"id": oid}, {"$set": {"payment_status": "paid", "paid_at": now_iso()}}))
+    o = _run(c, lambda: db.orders.find_one({"id": oid}, {"_id": 0}))
+    me = _run(c, lambda: db.users.find_one({"id": S[key]}, {"_id": 0}))
+    _run(c, lambda: distribute_sale_commissions(o, me))
+    assert _comms(c, oid) == {}
 
 
 def test_an_ineligible_seller_on_an_existing_order_earns_nothing_at_distribution_either(c):
@@ -135,18 +160,24 @@ def test_an_ineligible_seller_on_an_existing_order_earns_nothing_at_distribution
 
 
 def test_own_purchase_protection_still_holds(c):
-    o = _shop(c, "green_d1", buyer="green")                                 # the buyer is the seller's referrer
-    assert set(_comms(c, o["id"])) == {("COMMISSION_DIRECT", S["green_d1"])}     # referrer is the buyer; team retired
+    # green buys through the link of green_d1, whom green invited: green gets the 30 % benefit as the BUYER and nothing as the
+    # inviter; green_d1 gets the 10 % as the link owner
+    o = _shop(c, "green_d1", buyer="green")
+    got = _comms(c, o["id"])
+    assert set(got) == {("HG_PURCHASE_BENEFIT", S["green"]), ("HG_LINK_COMMISSION", S["green_d1"])}
+    assert got[("HG_PURCHASE_BENEFIT", S["green"])]["amount_paise"] == BENEFIT_30
+    # green's own link on green's own order is a self-referral: only the benefit, never a link commission to themself
+    own = _shop(c, "green", buyer="green")
+    assert own.get("seller_user_id") is None and set(_comms(c, own["id"])) == {("HG_PURCHASE_BENEFIT", S["green"])}
 
 
 # ================================================================ distributor converted to vendor
 def test_conversion_stops_new_earnings_and_leaves_earlier_commissions_untouched(c):
-    before_direct = _shop(c, "conv")
-    before_ref = _shop(c, "conv_d1")
-    earlier = {k: v for k, v in _run(c, lambda: db.commissions.find({"user_id": S["conv"]}, {"_id": 0}).to_list(10)) and
-               {x["id"]: x for x in _run(c, lambda: db.commissions.find({"user_id": S["conv"]}, {"_id": 0}).to_list(10))}.items()}
-    assert len(earlier) == 2 and ("COMMISSION_DIRECT", S["conv"]) in _comms(c, before_direct["id"])
-    assert ("COMMISSION_REFERRAL", S["conv"]) in _comms(c, before_ref["id"])
+    before_link = _shop(c, "conv")
+    before_inv = _shop(c, "conv_d1")
+    earlier = {x["id"]: x for x in _run(c, lambda: db.commissions.find({"user_id": S["conv"]}, {"_id": 0}).to_list(10))}
+    assert len(earlier) == 1 and ("HG_LINK_COMMISSION", S["conv"]) in _comms(c, before_link["id"])
+    assert set(_comms(c, before_inv["id"])) == {("HG_LINK_COMMISSION", S["conv_d1"])}        # conv invited conv_d1: nothing to conv
     wallet_before = _run(c, lambda: db.wallets.find_one({"user_id": S["conv"]}, {"_id": 0, "pending_balance_paise": 1}))
     # Vendor Pillar (owner-locked): the API no longer converts an existing HomeGenie into a vendor. Nothing about the account changes.
     before_user = _run(c, lambda: db.users.find_one({"id": S["conv"]}, {"_id": 0}))
@@ -154,10 +185,10 @@ def test_conversion_stops_new_earnings_and_leaves_earlier_commissions_untouched(
     assert _run(c, lambda: db.users.find_one({"id": S["conv"]}, {"_id": 0})) == before_user
     # Accounts converted BEFORE that rule (historical data) must still earn nothing new and keep their history: simulate one.
     _run(c, lambda: db.users.update_one({"id": S["conv"]}, {"$set": {"role": "vendor"}}))
-    after_direct = _shop(c, "conv")
-    after_ref = _shop(c, "conv_d1")
-    assert after_direct.get("seller_user_id") is None and _comms(c, after_direct["id"]) == {}
-    assert set(_comms(c, after_ref["id"])) == {("COMMISSION_DIRECT", S["conv_d1"])}       # team retired: the upline gets nothing
+    after_link = _shop(c, "conv")
+    after_inv = _shop(c, "conv_d1")
+    assert after_link.get("seller_user_id") is None and _comms(c, after_link["id"]) == {}
+    assert set(_comms(c, after_inv["id"])) == {("HG_LINK_COMMISSION", S["conv_d1"])}
     now = {x["id"]: x for x in _run(c, lambda: db.commissions.find({"user_id": S["conv"]}, {"_id": 0}).to_list(10))}
     assert now == earlier                                                    # nothing recalculated, reversed or replayed
     assert _run(c, lambda: db.wallets.find_one({"user_id": S["conv"]}, {"_id": 0, "pending_balance_paise": 1})) == wallet_before

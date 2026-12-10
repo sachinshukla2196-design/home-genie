@@ -185,11 +185,13 @@ def test_release_pages_through_every_commission_and_never_releases_rto_or_pendin
             w.deliver("vb", o["id"])
             plain.append(o["id"])
         w.age(o["id"])
+    assert all(w.one_each(oid) for oid in plain + rto + refund)    # model v2: two rows per order (benefit + link commission)
+    due = 2 * len(plain)
     dry = w.run(lambda: release_due_points(dry_run=True, batch=5))
-    assert dry["would_release"] == len(plain) and dry["released"] == 0
+    assert dry["would_release"] == due and dry["released"] == 0
     assert all(c["released_at"] is None for oid in plain for c in w.comms(oid))           # the dry run wrote nothing
-    res = w.run(lambda: release_due_points(batch=5))                                       # 24 commissions, pages of 5
-    assert res["complete"] and res["failed"] == 0 and res["released"] == len(plain)
+    res = w.run(lambda: release_due_points(batch=5))                                       # 48 commission rows, pages of 5
+    assert res["complete"] and res["failed"] == 0 and res["released"] == due
     assert all(c["released_at"] for oid in plain for c in w.comms(oid))
     assert all(c["released_at"] is None for oid in rto + refund for c in w.comms(oid))     # protected
     again = w.run(lambda: release_due_points(batch=5))

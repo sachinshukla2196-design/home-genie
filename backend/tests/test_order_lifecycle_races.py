@@ -119,6 +119,14 @@ def _comms(c, oid):
     return _run(c, lambda: db.commissions.find({"order_id": oid}, {"_id": 0}).to_list(10))
 
 
+def _one_each(c, oid):
+    """Model v2: the buyer (an active HomeGenie) gets the 30 % direct-purchase benefit and the link owner the 10 % referral
+    commission - exactly one row of each, never a duplicate and never anyone else."""
+    rows = _comms(c, oid)
+    return sorted((r["type"], r["user_id"]) for r in rows) == sorted([("HG_LINK_COMMISSION", S["seller"]["id"]),
+                                                                       ("HG_PURCHASE_BENEFIT", S["cust"]["id"])])
+
+
 def _sales(c, oid):
     return _run(c, lambda: db.vendor_ledger.count_documents({"order_id": oid, "type": "SALE_COLLECTED"}))
 
@@ -225,15 +233,16 @@ def test_the_cron_does_not_release_commission_for_a_cancelled_paid_order(c):
     pid = _product(c)
     o = _order(c, pid)
     _pay(c, _tx(c, o))
-    assert len(_comms(c, o["id"])) == 1
+    assert _one_each(c, o["id"])
     assert _admin_status(c, o["id"], "cancelled").status_code == 200
     _run(c, lambda: db.commissions.update_many({"order_id": o["id"]}, {"$set": {"created_at": OLD}}))
     _run(c, release_due_points)
-    cm = _comms(c, o["id"])[0]
-    assert cm["released_at"] is None and cm["status"] == "PENDING"
-    assert _run(c, lambda: release_commission_now(cm["id"]))["ok"] is False
-    _refund(c, o["id"])                                                      # the refund then claws it back from pending
-    assert _comms(c, o["id"])[0]["status"] == "REVERSED" and _wallet_consistent(c, S["seller"]["id"]) == {}
+    for cm in _comms(c, o["id"]):
+        assert cm["released_at"] is None and cm["status"] == "PENDING"
+        assert _run(c, lambda: release_commission_now(cm["id"]))["ok"] is False
+    _refund(c, o["id"])                                                      # the refund then claws them back from pending
+    assert [cm["status"] for cm in _comms(c, o["id"])] == ["REVERSED", "REVERSED"]
+    assert _wallet_consistent(c, S["seller"]["id"]) == {} and _wallet_consistent(c, S["cust"]["id"]) == {}
 
 
 # ================================================================ races A-G (real concurrency)
@@ -305,11 +314,11 @@ def test_race_d_duplicate_payment_and_webhook_processing(c):
     _run(c, race)
     got = _invariants(c, pid, o["id"])
     assert got["payment_status"] == "paid" and got["status"] == "processing" and got.get("invoice_number")
-    assert len(_comms(c, o["id"])) == 1 and _sales(c, o["id"]) == 1
+    assert _one_each(c, o["id"]) and _sales(c, o["id"]) == 1
     assert _run(c, lambda: db.commission_plans.count_documents({"_id": o["id"]})) == 1
     for _ in range(3):
         _pay(c, sid)                                                         # later retries: nothing more
-    assert len(_comms(c, o["id"])) == 1 and _sales(c, o["id"]) == 1 and _get(c, o["id"])["invoice_number"] == got["invoice_number"]
+    assert _one_each(c, o["id"]) and _sales(c, o["id"]) == 1 and _get(c, o["id"])["invoice_number"] == got["invoice_number"]
 
 
 def test_race_e_late_payment_after_expiry_revives_with_stock(c):
@@ -364,11 +373,12 @@ def test_race_g_refund_vs_commission_release(c, round_):
                                     shop_routes.reverse_order_financials(o["id"], {"id": S["admin"]["id"]}, None, reference="RG-" + new_id()[:6], reason="t"),
                                     return_exceptions=True)
     _run(c, race)
-    cm = _comms(c, o["id"])[0]
-    assert cm["status"] == "REVERSED" and cm["reversed_paise"] == cm["amount_paise"]   # fully clawed back, exactly once
-    assert len(cm.get("reversal_records", [])) == 1
-    assert _run(c, lambda: db.wallet_transactions.count_documents({"op_key": f"release:{cid}"})) <= 1
-    assert _wallet_consistent(c, S["seller"]["id"]) == {}
+    assert _one_each(c, o["id"])
+    for cm in _comms(c, o["id"]):                                            # both v2 rows: the benefit and the referral commission
+        assert cm["status"] == "REVERSED" and cm["reversed_paise"] == cm["amount_paise"]   # fully clawed back, exactly once
+        assert len(cm.get("reversal_records", [])) == 1
+        assert _run(c, lambda: db.wallet_transactions.count_documents({"op_key": f"release:{cm['id']}"})) <= 1
+    assert _wallet_consistent(c, S["seller"]["id"]) == {} and _wallet_consistent(c, S["cust"]["id"]) == {}
     assert _get(c, o["id"])["payment_status"] == "refunded"
 
 

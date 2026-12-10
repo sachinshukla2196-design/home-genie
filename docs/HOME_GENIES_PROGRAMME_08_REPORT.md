@@ -1,5 +1,9 @@
 # HOME GENIES V6 — Programme 08 report: Admin Marketing Studio + HomeGenie product sharing and earnings
 
+> **Later change (2026-12-10).** The attribution rule OD-P08-01 ("first valid link opened wins") described here was replaced by the
+> founder's purchase-winner rule. The commission paid on link sales is now the 10 % `HG_LINK_COMMISSION` (model v2). See
+> [HOME_GENIES_COMMISSION_CORRECTION_AND_MARKETPLACE_ALIGNMENT.md](HOME_GENIES_COMMISSION_CORRECTION_AND_MARKETPLACE_ALIGNMENT.md).
+
 Date: 2026-12-08 · Branch `programme-03-payments-finance` @ `e56f842` (= `origin/main`) · **all work uncommitted** · nothing deployed.
 
 **Verdict: engineering complete for the policy-independent scope — awaiting owner review and commit approval. Programme 08 is NOT

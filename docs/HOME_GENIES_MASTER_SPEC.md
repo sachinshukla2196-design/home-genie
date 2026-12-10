@@ -53,13 +53,25 @@ Authority is checked before the request body is read or any write happens [OWNER
 - Refunds for other tender types (customer credits etc.): [OPEN] — no rule found; behaviour unchanged.
 
 ### 3.5 HomeGenie commissions
+**[FOUNDER-DECIDED 2026-12-10 ("Commission Correction" work order); IMPLEMENTED, uncommitted — commission model v2 for every order placed from then on]:**
+
+- 30 % direct-purchase benefit (`HG_PURCHASE_BENEFIT`) to an ACTIVE HomeGenie on their OWN purchases.
+- 10 % referral commission (`HG_LINK_COMMISSION`) to the HomeGenie who won the customer through a product link, under the
+  purchase-winner rule.
+- 0 % to inviters, sponsors, teams and downlines.
+- Same base (pre-GST), same pending → release → reversal engine.
+
+Orders placed before the change keep the v1 rule described below; they are labelled "earlier rule" and are never rewritten.
+Architecture: [HOME_GENIES_COMMISSION_CORRECTION_AND_MARKETPLACE_ALIGNMENT.md](HOME_GENIES_COMMISSION_CORRECTION_AND_MARKETPLACE_ALIGNMENT.md).
+Interpretations to confirm: OD-ATTR-01 … 05. The bullets below describe v1 (history) unless marked otherwise.
+
 The module docstring in `commission.py` records the rules as "owner-confirmed 21 Jun 2026" [IMPL]:
 - Base: product price before GST. Direct 30% to the sale's attributed HomeGenie; Referral 10% to who invited them; Team 5% to who invited that referrer. 1 Point = ₹1.
 - Eligibility [IMPL]: order paid; attributed seller approved (`green`) and not the buyer; each upline recipient approved. Credited PENDING, released after the return window (default 7 days when absent).
 - Frozen plan per order (`commission_plans`), keys `dist:<order>:<type>`, crash-safe resume.
 - **CONFLICT [Phase 3B.0 finding]:** the engine (`commission._freeze_plan`) pays Direct 30% + Referral 10% + Team 5% together, on every eligible sale, to three fixed levels (seller, seller's sponsor, sponsor's sponsor). Team does not cascade beyond that one level. Referral is recurring, not first-purchase-only. Repository sources (the `commission.py` docstring, settings defaults in `core.py`, `test_commission_engine.py`, `test_crash_safe_distribution.py`) all agree on this stacked model. The later directive ("do not stack automatically", "referral on first eligible purchase only", "one non-cascading upline") appears only in the phase prompts, with no repository record. Both cannot be authoritative; the rate and stacking question is an **OPEN** owner decision (see Phase 3B.0 report). Nothing was changed.
 - A COD order earns commission only after proven collection (3.3) [OWNER].
-- **Own purchase [OWNER, Phase 3B.1, implemented]:** nobody earns any commission on their own purchase, in any role (direct, referral or team). The skipped amount stays unpaid and is not redirected (`commission._freeze_plan`). Commission eligibility is decided at the order's commission event from the recipients' status then (frozen plan); a later activation never replays it.
+- **Own purchase [v1 only; SUPERSEDED for v2 orders by the founder decision above: an active HomeGenie's own purchase earns the 30 % benefit]:** nobody earns any commission on their own purchase, in any role (direct, referral or team). The skipped amount stays unpaid and is not redirected (`commission._freeze_plan`). Commission eligibility is decided at the order's commission event from the recipients' status then (frozen plan); a later activation never replays it.
 - **Stacking [OWNER-APPROVED, Phase 3B.1; IMPLEMENTED; AMENDED 2026-12-10]:** 30/10 paid together on every eligible sale. The 5 % team commission (one non-cascading upline) was RETIRED on 2026-12-10 by owner instruction (product-alignment work order): no team / downline commission is decided for any new order; legacy pending team records are held (OD-ALIGN-03). Who earns the 30 % and the 10 % is questioned by OD-ALIGN-01 and unchanged until answered. Referral is recurring: no first-purchase rule is approved, and none is implemented (it would need durable per-referral event state, not a runtime count of past orders). The earlier "do not stack" wording is superseded.
 - **Short / unproven COD [OWNER-APPROVED; IMPLEMENTED]:** no commission is created (distribution, resume) or released (points cron, manual release) for COD whose full collection is not proven — short, manual-exception, discrepancy-held or legacy without evidence. The cron check was added in Phase 3B.3.
 
@@ -103,7 +115,7 @@ Cash wallets and non-cash points are separate [OWNER]. Badge logic exists (`mont
 
 ### 3.10 Who may earn, and negative wallets (Phase 3B.4)
 **[OWNER-APPROVED; IMPLEMENTED]**
-- Only an active HomeGenie earns NEW commission: `role == "distributor"` AND `status == "green"` (`commission.is_commission_eligible`), for direct, referral and team. Vendors, vendor staff and every admin role earn nothing new, even when green, linked as a sponsor, or holding a share code. A skipped share is not redirected.
+- Only an active HomeGenie earns NEW commission: `role == "distributor"` AND `status == "green"` (`commission.is_commission_eligible`), for direct, referral and team. (v2, 2026-12-10: the same test applies to the 30 % benefit, at order time and at payment, and to the 10 % link commission; team is retired.) Vendors, vendor staff and every admin role earn nothing new, even when green, linked as a sponsor, or holding a share code. A skipped share is not redirected.
 - A non-distributor's share code attributes no seller to new orders (`shop_routes` order creation).
 - A distributor converted to a vendor stops earning on new orders; earlier frozen commissions are honoured unchanged.
 - Historical commissions already credited to non-distributors are honoured as frozen and listed read-only at `GET /api/admin/finance/non-distributor-commissions` (finance roles), marking whether the plan predates the rule (`eligibility_rule` on plans).

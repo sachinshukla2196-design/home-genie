@@ -124,7 +124,23 @@ completion──▶ restored` (`restore_after_refund`, prepared, not called; giv
 open; an exchange keeps the coupon used). Single-use coupon = per-customer limit 1 (once per customer); the total limit is separate.
 **HomeGenie sharing of a campaign:** `homegenie_sharing` false ──allow (super_admin / admin, reason, only when published / paused, never
 for a coupon campaign while checkout is disabled)──▶ true ──stop──▶ false; ending or returning the campaign to draft resets it to false.
-**HomeGenie attribution (OD-P08-01, owner-approved 2026-12-08, in force).** Opening a valid link (active HomeGenie, not the visitor) issues a
+**HomeGenie attribution: purchase winner (founder work order 2026-12-10; replaces OD-P08-01, in force, uncommitted).** Each valid opening
+is saved on the account in `attribution_candidates` (`_id` = hash of customer + code + click time; one row per opening). It counts for 15
+days from its own click, and a later link never resets an earlier one:
+`attribution_candidates (opened) ──order placed within 15 d, link active, HomeGenie active, not the buyer──▶ order candidate`.
+The candidate is the most recently opened opening that still counts (OD-ATTR-05).
+`referral_winners (none) ──first PAID order with a candidate (decided inside the commission decision)──▶ winner [_id = customer id, unique]`.
+The winner is permanent: later orders follow it whatever links are opened (OD-ATTR-02). If the winner is inactive, the order earns
+nothing for anyone. A refund does not unlock the winner (OD-ATTR-03). Unpaid, failed or cancelled orders never create a winner.
+Concurrent payments produce one winner (insert on the unique `_id`; the loser reads the existing winner).
+**v2 commission rows per order:** `HG_PURCHASE_BENEFIT` (buyer, 30 %) and `HG_LINK_COMMISSION` (winner, 10 %). Each follows
+`pending ──released (delivered + window, no open case)──▶ available`, with a proportional reversal per refund event. v1 rows (`COMMISSION_DIRECT`,
+`COMMISSION_REFERRAL`) keep their states; `COMMISSION_TEAM` is held (OD-ALIGN-03).
+**Reward redemption (`REWARD_REDEMPTION` ledger rows):** `reserving ──points held (available → pending, op reward_hold:<id>) + stock claimed──▶
+requested ──approve (finance)──▶ approved ──fulfil (a different finance admin; op reward_used:<id>)──▶ fulfilled`. Then
+`requested ──cancel (member)──▶ cancelled`, and `requested | approved ──reject (finance)──▶ rejected`; cancel and reject return the points
+(op reward_returned:<id>) and the stock exactly once. Redemption is OFF unless a super admin switches it on (OD-ALIGN-06).
+**Earlier rule, kept for history — HomeGenie attribution (OD-P08-01, owner-approved 2026-12-08, superseded 2026-12-10).** Opening a valid link (active HomeGenie, not the visitor) issues a
 signed referral token with the server's click time. `customer_attributions` (one ACTIVE per customer, unique index):
 `(none) ──claim at sign-in, or first order, with a token opened < 15 days ago──▶ active [first_valid_at = click, holds_until = click + 15 d]
 ──holds_until passed──▶ expired`. While active, later tokens never replace it and nothing moves `holds_until`. Each order placed before

@@ -109,10 +109,14 @@ def _ledger(c, oid, typ):
 
 
 def _wallet_ok(c):
-    rows = _run(c, lambda: db.wallet_transactions.find({"user_id": S["seller"]["id"]}, {"_id": 0}).to_list(5000))
-    w = _run(c, lambda: db.wallets.find_one({"user_id": S["seller"]["id"]}, {"_id": 0})) or {}
-    exp = expected_aggregates(rows)
-    return all(exp[f] == w.get(f + "_paise", 0) for f in exp)
+    """Both credited wallets (the link owner and, under model v2, the buying HomeGenie) agree with their ledger rows."""
+    for k in ("seller", "cust"):
+        rows = _run(c, lambda: db.wallet_transactions.find({"user_id": S[k]["id"]}, {"_id": 0}).to_list(5000))
+        w = _run(c, lambda: db.wallets.find_one({"user_id": S[k]["id"]}, {"_id": 0})) or {}
+        exp = expected_aggregates(rows)
+        if not all(exp[f] == w.get(f + "_paise", 0) for f in exp):
+            return False
+    return True
 
 
 def _act(c, who, cid, action, **kw):
@@ -130,7 +134,11 @@ def _open_case(c, amount_paise=None):
 
 
 def _clawbacks(c, oid):
-    return sum(len(x.get("reversal_records", [])) for x in _comms(c, oid))
+    """Reversal records per commission row, by type. Model v2: the buyer (an active HomeGenie) has a 30 % direct-purchase benefit
+    and the link owner a 10 % referral commission - one refund must reduce EACH exactly once, i.e. [1, 1]."""
+    rows = sorted(_comms(c, oid), key=lambda x: x["type"])
+    assert [(x["type"], x["user_id"]) for x in rows] == [("HG_LINK_COMMISSION", S["seller"]["id"]), ("HG_PURCHASE_BENEFIT", S["cust"]["id"])]
+    return [len(x.get("reversal_records", [])) for x in rows]
 
 
 # ================================================================ D1: one refund case, one confirmation
@@ -145,7 +153,7 @@ def test_d1_two_finance_users_confirming_with_different_references_refund_once(c
     [t.join() for t in ts]
     assert sorted(out) == [200, 409], out
     assert _events(c, o["id"]) == 1 and _get(c, o["id"])["refunded_paise"] == 30000
-    assert _clawbacks(c, o["id"]) == 1 and _wallet_ok(c)
+    assert _clawbacks(c, o["id"]) == [1, 1] and _wallet_ok(c)
     assert _run(c, lambda: db.refund_cases.find_one({"id": case["id"]}))["status"] == "confirmed"
 
 
@@ -180,7 +188,7 @@ def test_d1_a_crash_after_the_money_moved_finishes_with_the_same_reference_and_c
     assert _act(c, "fin", case["id"], "fail", note="Bank transfer bounced").status_code == 409          # the money is recorded
     assert _act(c, "fin", case["id"], "confirm", **_confirm_body("UTR-NEW-" + o["id"][:6])).status_code == 409
     assert _act(c, "fin", case["id"], "confirm", **_confirm_body(ref)).status_code == 200
-    assert _events(c, o["id"]) == 1 and _get(c, o["id"])["refunded_paise"] == 10000 and _clawbacks(c, o["id"]) == 1 and _wallet_ok(c)
+    assert _events(c, o["id"]) == 1 and _get(c, o["id"])["refunded_paise"] == 10000 and _clawbacks(c, o["id"]) == [1, 1] and _wallet_ok(c)
 
 
 def test_d1_a_claim_whose_money_never_moved_can_be_failed_and_retried(c):

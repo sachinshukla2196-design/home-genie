@@ -1,31 +1,29 @@
 """Programme 08 (Workstream B) - HomeGenie product sharing and earnings: eligible catalogue, one tracked link per HomeGenie and
 product, first-party visit tracking, sale attribution and the earnings view.
 
-PRODUCT-SALE ATTRIBUTION ONLY. Links point at products; registration (sponsor) links are a separate thing (Referral page) and never
-earn. Commission is computed ONLY by the existing engine (`commission.py`, owner-approved 30 / 10 / 5 on the pre-GST value, PENDING
-when the order is paid, released after the return window, reversed on refunds, never on own purchases, only to green
-distributors). Nothing in this module credits, reverses or pays money.
+PRODUCT-SALE ATTRIBUTION ONLY. Links point at products; registration (invitation) links are a separate thing (Referral page) and
+never earn. Commission is computed ONLY by the existing engine (`commission.py`): v2 pays the 10 % referral commission to the
+winning link HomeGenie (and the 30 % direct-purchase benefit to an active HomeGenie on their own purchases), PENDING when the order
+is paid, released after the return window, reversed on refunds, only to active HomeGenies. Nothing here credits, reverses or pays.
 
-ATTRIBUTION RULE (owner decision OD-P08-01, approved 2026-12-08; it replaces the former "last valid link, 30 days, one order"):
-  * The FIRST valid HomeGenie referral wins. A valid referral is a tracked product link (/s/<code>) or a legacy ?ref=HG... link of
-    a HomeGenie who is active (distributor, green) when the customer opens it, and who is not the customer.
-  * It holds for exactly ATTRIBUTION_WINDOW (15 days) from the moment the customer opened the link. Orders PLACED inside that
-    window are attributed to that HomeGenie and earn only through the existing commission engine; orders placed later are not
-    attributed by it. The customer can always browse, register and buy; the window governs commission eligibility only.
-  * A later link from anyone never replaces it while it holds, and opening a link again does not extend it.
-  * On sign-in (or at the first order) it is saved to the customer's account (`customer_attributions`, one ACTIVE record per
-    customer, unique index), so it also works in later sessions and on other devices. Saving it NEVER moves the window: the
-    record keeps the original click time.
-  * If the HomeGenie becomes inactive or ineligible, the attribution does not pass to anyone else: orders in the window earn
-    nothing. Self-referral never creates a record. After the window ends, the customer is unattributed until they open a valid
-    link again (a link opened DURING the earlier window does not count later: it was a "later link").
+ATTRIBUTION RULE "purchase winner" (founder work order 2026-12-10; it replaces OD-P08-01 "first valid link opened wins"):
+  * A valid referral is a tracked product link (/s/<code>) or a legacy ?ref=HG... link of a HomeGenie who is active (distributor,
+    green) and who is not the customer. Opening one is recorded: the server signs the click time into a token, and once the
+    customer is signed in the opening is saved on the account (`attribution_candidates`, works on any device).
+  * Each opening counts for ATTRIBUTION_WINDOW (15 days) from ITS OWN click; a later link never resets an earlier one.
+  * Opening a link alone awards nothing. The customer's FIRST PAID purchase made through a valid link decides the WINNER
+    (`referral_winners`, one per customer, unique by construction). Before that, a purchase is "made through" the most recently
+    opened link that still counts (its 15 days, link not revoked, HomeGenie active, not the buyer).
+  * After the first paid purchase, the winner keeps the customer: later purchases count for the winner whatever links are
+    opened (no end date is set - see OD-ATTR-02). If the winner stops being active, those orders earn nothing for anyone.
+  * Failed, unpaid or cancelled orders never decide a winner (the lock happens when the payment is confirmed, inside the
+    commission decision). Two purchases paid at the same time cannot both win.
+  * Self-referral is refused at every step; tokens are HMAC-signed (forged or edited tokens are ignored).
 
 When was the link opened? The browser cannot be trusted with time, so the server issues a SIGNED REFERRAL TOKEN when a valid link
-is opened (`/marketing/visit/{code}`, `/marketing/ref-visit`): the code (or legacy ref) and the server's own clock, HMAC-signed
-with a key derived from JWT_SECRET. The browser keeps the first token (frontend/src/lib/sellerRef.js) and presents it at sign-in
-(`/attribution/claim`) and at order time. A bare code without a token (old clients, hand-made requests) attributes nothing,
-because its click time is unknown and guessing it could pay commission outside the window. Rotating JWT_SECRET invalidates tokens
-that were not yet saved to an account (those customers must open a link again); saved attributions are unaffected.
+is opened (`/marketing/visit/{code}`, `/marketing/ref-visit`): the code (or legacy ref) and the server's own clock, HMAC-signed with
+a key derived from JWT_SECRET. The browser keeps the most recent token (frontend/src/lib/sellerRef.js) and presents it at sign-in
+(`/attribution/claim`) and with each order. A bare code without a token attributes nothing (its click time is unknown).
 
 PRIVACY. Visits store no IP address, account, device id or user agent: a random browser id is hashed with the day (approximate
 unique visitors per day). The HomeGenie sees counts, order states and money only - never a customer's name, mobile or e-mail.
@@ -52,10 +50,13 @@ from core import RATE_LIMITS, client_ip, db, get_current_user, get_settings, log
 
 router = APIRouter(prefix="/api", tags=["homegenie-sharing"])
 
-# The rule in force (OD-P08-01). Changing it is an owner decision and a reviewed code change; there is no runtime toggle.
+# The rule in force (founder work order 2026-12-10, "purchase winner"; replaced OD-P08-01). Changing it is an owner decision and a reviewed code change; there is no runtime toggle.
 ATTRIBUTION_WINDOW = timedelta(days=15)
-ATTRIBUTION_MODEL = "first_valid"
-DECISION = "OD-P08-01 (owner, 2026-12-08): the first valid HomeGenie link wins for 15 days from when it was opened"
+ATTRIBUTION_MODEL = "purchase_winner"
+DECISION_ID = "FOUNDER-2026-12-10-ATTRIBUTION"
+DECISION = ("Founder work order 2026-12-10 (replaces OD-P08-01): every link opened counts for 15 days from its own opening; the "
+            "first PAID purchase through a valid HomeGenie link decides the winning HomeGenie, who keeps the customer for later "
+            "purchases")
 TOKEN_VERSION = 1
 CLOCK_SKEW = timedelta(minutes=5)          # a token "from the future" beyond this is refused
 
@@ -157,7 +158,7 @@ async def catalogue(q: Optional[str] = None, category: Optional[str] = None, pag
                                         "stock": 1, "gst_percent": 1, "vendor_name": 1}).sort([("name", 1), ("id", 1)]).skip(
         (page - 1) * size).limit(size).to_list(size)
     settings = await get_settings()
-    pct = float(settings.get("commission_direct_pct", 30.0))
+    pct = float(settings.get("commission_referral_pct", 10.0))     # v2: a sale through your link earns the 10 % referral commission
     mine = {lk["product_id"]: lk for lk in await db.hg_links.find(
         {"owner_user_id": user["id"], "product_id": {"$in": [r["id"] for r in rows]}}, {"_id": 0}).to_list(size)}
     items = [{"id": p["id"], "name": p["name"], "image": (p.get("images") or [None])[0], "price": p["selling_price"],
@@ -170,10 +171,12 @@ async def catalogue(q: Optional[str] = None, category: Optional[str] = None, pag
                  "earning_estimate_paise": None, "link": None, "demo": True}
                 for d in await db.marketing_demo_products.find({}, {"_id": 0}).to_list(12)]
     return {"items": items or demo, "total": total, "page": page, "size": size, "demo": bool(demo and not items),
-            "can_share": _eligible(user), "direct_pct": pct,
-            "earning_note": f"Estimate: {pct:g}% of the price before GST, credited as pending only when a customer pays for an order "
-                            f"placed within {ATTRIBUTION_WINDOW.days} days of first opening your link, released after the return "
-                            "window, and reversed if the order is refunded. Your own purchases never earn."}
+            "can_share": _eligible(user), "referral_pct": pct, "direct_pct": pct,
+            "earning_note": f"Estimate: {pct:g}% referral commission on the price before GST, credited as pending only when a customer "
+                            "pays for an order that counts for you (their first paid purchase through your link makes you their "
+                            f"HomeGenie; each link counts for {ATTRIBUTION_WINDOW.days} days from when it is opened), released after "
+                            "delivery and the return window, and reversed if the order is refunded. Buying for yourself is your "
+                            "direct-purchase benefit, not a referral."}
 
 
 # ----------------------------------------------------------------------------------------------------------------- links
@@ -269,13 +272,14 @@ def _order_bucket(o: dict) -> str:
 
 
 async def _commission_by_order(order_ids: list, uid: str) -> dict:
-    """Direct commission per order from the commission engine's own records (the only source of earnings)."""
-    from commission import TXN_DIRECT
+    """Referral (link-sale) commission per order from the commission engine's own records (the only source of earnings):
+    HG_LINK_COMMISSION (v2) and COMMISSION_DIRECT (v1 history, when a link sale paid the HomeGenie 30 %)."""
+    from commission import LINK_SALE_TYPES
     from money import paise_of
     out = {}
     if not order_ids:
         return out
-    async for c in db.commissions.find({"order_id": {"$in": order_ids}, "user_id": uid, "type": TXN_DIRECT}, {"_id": 0}):
+    async for c in db.commissions.find({"order_id": {"$in": order_ids}, "user_id": uid, "type": {"$in": list(LINK_SALE_TYPES)}}, {"_id": 0}):
         credited = paise_of(c, "amount_paise", "amount")
         rev = paise_of(c, "reversed_paise", "reversed_amount")
         m = out.setdefault(c["order_id"], {"pending_paise": 0, "released_paise": 0, "reversed_paise": 0})
@@ -287,32 +291,51 @@ async def _commission_by_order(order_ids: list, uid: str) -> dict:
     return out
 
 
+def _bucket_add(bucket: dict, c: dict) -> None:
+    from money import paise_of
+    credited, rev = paise_of(c, "amount_paise", "amount"), paise_of(c, "reversed_paise", "reversed_amount")
+    bucket["orders"] += 1
+    bucket["reversed_paise"] += rev
+    if c.get("type") == "COMMISSION_TEAM" and not c.get("released_at"):
+        bucket["held_paise"] += credited - rev                      # retired team commission: kept, not released
+    elif c.get("released_at") or c.get("status") == "RELEASED":
+        bucket["released_paise"] += credited - rev
+    else:
+        bucket["pending_paise"] += credited - rev
+
+
 @router.get("/homegenie/earnings")
 async def earnings(user: dict = Depends(get_current_user)):
-    """Direct-sale commission totals from the commission engine, split by how the sale was attributed."""
+    """A HomeGenie's earnings from the commission engine, by KIND (never mixed): the 30 % direct-purchase benefit on their own
+    purchases, the 10 % referral commission on sales through their links, and records under the earlier rules (history).
+    Amounts only: no customer name, mobile or e-mail."""
     if user.get("role") != "distributor":
         raise HTTPException(status_code=403, detail="The product-sharing panel is for HomeGenies.")
-    from commission import TXN_DIRECT
-    from money import paise_of
-    tot = {"pending_paise": 0, "released_paise": 0, "reversed_paise": 0, "orders": 0}
-    via_link = dict(tot)
-    order_ids = []
-    async for c in db.commissions.find({"user_id": user["id"], "type": TXN_DIRECT}, {"_id": 0}):
-        order_ids.append(c.get("order_id"))
-    linked = set()
-    if order_ids:
-        linked = set(await db.orders.distinct("id", {"id": {"$in": order_ids}, "marketing.link_code": {"$exists": True}}))
-    async for c in db.commissions.find({"user_id": user["id"], "type": TXN_DIRECT}, {"_id": 0}):
-        credited, rev = paise_of(c, "amount_paise", "amount"), paise_of(c, "reversed_paise", "reversed_amount")
-        released = bool(c.get("released_at") or c.get("status") == "RELEASED")
-        for bucket in (tot, via_link) if c.get("order_id") in linked else (tot,):
-            bucket["orders"] += 1
-            bucket["reversed_paise"] += rev
-            bucket["released_paise" if released else "pending_paise"] += credited - rev
-    return {"all_direct": tot, "via_tracked_links": via_link,
-            "explanation": "Pending: the customer has paid; it becomes available after delivery and the return window. Released: "
-                           "added to your wallet. Reversed: taken back because the order was refunded or cancelled. Clicks and "
-                           "visits never earn; registrations never earn."}
+    from commission import TXN_PURCHASE_BENEFIT, TXN_LINK, TXN_DIRECT
+    blank = lambda: {"pending_paise": 0, "released_paise": 0, "reversed_paise": 0, "held_paise": 0, "orders": 0}  # noqa: E731
+    benefit, referral, via_link, earlier = blank(), blank(), blank(), blank()
+    rows = await db.commissions.find({"user_id": user["id"]}, {"_id": 0}).to_list(5000)
+    link_orders = {c["order_id"] for c in rows if c.get("type") in (TXN_LINK, TXN_DIRECT)}
+    linked = set(await db.orders.distinct("id", {"id": {"$in": list(link_orders)}, "marketing.link_code": {"$exists": True}})) \
+        if link_orders else set()
+    for c in rows:
+        t = c.get("type")
+        if t == TXN_PURCHASE_BENEFIT:
+            _bucket_add(benefit, c)
+        elif t == TXN_LINK:
+            _bucket_add(referral, c)
+            if c.get("order_id") in linked:
+                _bucket_add(via_link, c)
+        else:
+            _bucket_add(earlier, c)
+    from rewards import _point_paise
+    return {"purchase_benefit": benefit, "referral": referral, "via_tracked_links": via_link, "earlier_rules": earlier,
+            "all_direct": referral,      # kept for older app versions: now the referral (link-sale) commission
+            "point_value_paise": await _point_paise(),    # amounts are paise; points = paise // point_value_paise
+            "explanation": "Pending: the order is paid; it becomes available after delivery and the return window, and can still "
+                           "change. Released: added to your available points. Reversed: taken back because the "
+                           "order was refunded or cancelled. Held: an earlier team commission, kept for the record and not "
+                           "released. Clicks, visits, registrations and invitations never earn."}
 
 
 # ---------------------------------------------------------------------------------------------------------- public visit
@@ -393,10 +416,10 @@ async def ref_visit(body: RefVisitIn, request: Request):
 
 
 # --------------------------------------------------------------------------------------------------------- attribution
-async def _token_referrer(customer_id: str, token: Optional[str], now: datetime) -> dict:
-    """Check a referral token presented by a customer who has NO active attribution. {"status": ok | invalid | expired | revoked
-    | self | superseded, ...}. Eligibility (an active HomeGenie) was checked when the token was issued; whether the HomeGenie is
-    STILL active is checked per order, so an attribution to a HomeGenie who later stops being active never passes to anyone."""
+async def _check_token(customer_id: str, token: Optional[str], now: datetime) -> dict:
+    """Check a referral token presented by a customer. {"status": ok | invalid | expired | revoked | self, ...}. Each link opened
+    counts for ATTRIBUTION_WINDOW from ITS OWN click time; a later link never moves an earlier one. Whether the HomeGenie is STILL
+    active is checked again at order time and at payment, so an inactive HomeGenie's link never earns and never passes to anyone."""
     t = read_token(token)
     if not t or t["at"] > now + CLOCK_SKEW:
         return {"status": "invalid"}
@@ -416,73 +439,152 @@ async def _token_referrer(customer_id: str, token: Optional[str], now: datetime)
         return {"status": "invalid"}
     if owner["id"] == customer_id:
         return {"status": "self"}
-    # A link opened while an earlier attribution still held was a "later link": it does not count after that window ends. Only
-    # ENDED windows are checked here; an active one (also one a concurrent request has just saved) is handled by the caller.
-    last = await db.customer_attributions.find_one({"customer_id": customer_id, "status": {"$ne": "active"}}, {"_id": 0, "holds_until": 1},
-                                                   sort=[("holds_until", -1)])
-    if last and _ts(t["at"]) < last["holds_until"]:
-        return {"status": "superseded"}
     return {"status": "ok", "owner": owner, "link": lk, "at": t["at"], "source": "link" if lk else "legacy_ref"}
 
 
-async def _active_record(customer_id: str, now: datetime) -> Optional[dict]:
-    """The customer's attribution if it still holds at `now` (an ended window is marked expired on the way)."""
-    rec = await db.customer_attributions.find_one({"customer_id": customer_id, "status": "active"}, {"_id": 0})
-    if rec and rec["holds_until"] <= _ts(now):
-        await db.customer_attributions.update_one({"id": rec["id"], "status": "active"},
-                                                  {"$set": {"status": "expired", "ended_at": _ts(now)}})
-        return None
-    return rec
+def _candidate_id(customer_id: str, got: dict) -> str:
+    which = (got["link"] or {}).get("code") or "ref:" + got["owner"].get("distributor_id", "")
+    return hashlib.sha256(f"{customer_id}|{which}|{int(got['at'].timestamp())}".encode()).hexdigest()[:32]
 
 
-async def _open_record(customer: dict, got: dict, via: str, now: datetime) -> Optional[dict]:
-    """Save the customer's single active attribution, or return the one that already holds (first valid wins, also when two
-    requests race: the unique index admits one). The window is fixed by the CLICK time in the token, never by `now`."""
+async def _save_candidate(customer: dict, got: dict, via: str, now: datetime) -> bool:
+    """Record, on the customer's account, a valid link they opened (server-side, so it also counts on other devices once they
+    sign in). One record per link opening (the same token gives the same record). Never decides a winner by itself.
+    Returns True when a new record was written."""
     from money_guard import ensure as _guard
-    await _guard("attribution")                       # one active record per customer relies on its unique index
+    await _guard("attribution")
     owner, lk = got["owner"], got["link"] or {}
-    rec = {"id": new_id(), "customer_id": customer["id"], "hg_user_id": owner["id"], "hg_distributor_id": owner.get("distributor_id"),
-           "link_code": lk.get("code"), "product_id": lk.get("product_id"), "source": got["source"], "via": via, "status": "active",
-           "first_valid_at": _ts(got["at"]), "holds_until": _ts(got["at"] + ATTRIBUTION_WINDOW), "order_ids": [],
-           "window_days": ATTRIBUTION_WINDOW.days, "decision": "OD-P08-01", "created_at": _ts(now)}
+    cid = _candidate_id(customer["id"], got)
+    doc = {"id": cid, "customer_id": customer["id"], "hg_user_id": owner["id"], "hg_distributor_id": owner.get("distributor_id"),
+           "link_code": lk.get("code"), "product_id": lk.get("product_id"), "source": got["source"], "via": via,
+           "opened_at": _ts(got["at"]), "expires_at": _ts(got["at"] + ATTRIBUTION_WINDOW), "window_days": ATTRIBUTION_WINDOW.days,
+           "order_ids": [], "rule": ATTRIBUTION_MODEL, "created_at": _ts(now)}
     try:
-        await db.customer_attributions.insert_one(dict(rec))
+        res = await db.attribution_candidates.update_one({"_id": cid}, {"$setOnInsert": doc}, upsert=True)
     except DuplicateKeyError:
-        return await _active_record(customer["id"], now)
-    await log_audit(customer, "customer_attribution_recorded", "customer_attribution", rec["id"],
-                    new_value={"hg_user_id": owner["id"], "via": via, "source": got["source"], "first_valid_at": rec["first_valid_at"],
-                               "holds_until": rec["holds_until"]})
-    return rec
+        return False                                   # a concurrent request saved the same opening
+    if res.upserted_id is None:
+        return False
+    await log_audit(customer, "attribution_candidate_recorded", "attribution_candidate", cid,
+                    new_value={"hg_user_id": owner["id"], "via": via, "source": got["source"], "opened_at": doc["opened_at"],
+                               "expires_at": doc["expires_at"]})
+    return True
+
+
+async def referral_winner(customer_id: str) -> Optional[dict]:
+    return await db.referral_winners.find_one({"_id": customer_id}, {"_id": 0}) if customer_id else None
+
+
+async def _legacy_candidates(customer_id: str, now: datetime) -> list:
+    """A first-valid attribution saved under OD-P08-01 (before this rule) still counts as a link opened, with its ORIGINAL time."""
+    rec = await db.customer_attributions.find_one({"customer_id": customer_id, "status": "active", "holds_until": {"$gt": _ts(now)}},
+                                                  {"_id": 0})
+    if not rec:
+        return []
+    return [{"id": rec["id"], "customer_id": customer_id, "hg_user_id": rec["hg_user_id"], "hg_distributor_id": rec.get("hg_distributor_id"),
+             "link_code": rec.get("link_code"), "product_id": rec.get("product_id"), "source": rec.get("source"),
+             "opened_at": rec["first_valid_at"], "expires_at": rec["holds_until"], "legacy": True}]
+
+
+async def _usable_owner(c: dict, buyer_id: str, now: datetime) -> Optional[dict]:
+    """The candidate's HomeGenie if the link still counts now: inside its own window, link not revoked, HomeGenie active, not the buyer."""
+    if c["expires_at"] <= _ts(now) or c["hg_user_id"] == buyer_id:
+        return None
+    if c.get("link_code"):
+        lk = await db.hg_links.find_one({"code": c["link_code"]}, {"_id": 0, "status": 1})
+        if not lk or lk["status"] != "active":
+            return None
+    owner = await db.users.find_one({"id": c["hg_user_id"]}, {"_id": 0})
+    return owner if _eligible(owner) else None
 
 
 async def resolve_order_attribution(buyer: dict, attribution_token: Optional[str]) -> dict:
-    """Decide the HomeGenie for a new order (OD-P08-01). Returns {seller_user_id, seller_distributor_id, marketing, bind}.
+    """Decide the HomeGenie for a NEW order. Returns {seller_user_id, seller_distributor_id, marketing, bind}.
 
-    The customer's saved attribution decides if it still holds; otherwise a valid referral token presented with the order
-    starts one (first valid wins). The order is attributed only if it is placed before the window ends AND the HomeGenie is
-    active now and is not the buyer; otherwise nobody earns on it (the attribution never passes to someone else)."""
+    * The customer already has a winner (an earlier paid purchase through a link): the order follows the winner, while the winner
+      is an active HomeGenie (otherwise nobody earns on it - it never passes to anyone else). Later links change nothing.
+    * No winner yet: the token sent with the order is recorded as a link opened, then the MOST RECENTLY opened link that still
+      counts (its own 15 days, link not revoked, HomeGenie active, not the buyer) is the link this purchase is made through.
+      This is provisional: the winner is locked only when a purchase is PAID (settle_referral_winner)."""
     now = _now_dt()
-    rec = await _active_record(buyer["id"], now)
-    if rec is None and attribution_token:
-        got = await _token_referrer(buyer["id"], attribution_token, now)
+    win = await referral_winner(buyer["id"])
+    if win:
+        owner = await db.users.find_one({"id": win["hg_user_id"]}, {"_id": 0})
+        ok = bool(owner) and _eligible(owner) and owner["id"] != buyer["id"]
+        snap = {"attribution_model": ATTRIBUTION_MODEL, "basis": "winner", "link_owner_user_id": win["hg_user_id"],
+                "winner_since": win["won_at"], **({} if ok else {"not_earning": "homegenie_not_active"})}
+        return {"seller_user_id": owner["id"] if ok else None, "seller_distributor_id": owner.get("distributor_id") if ok else None,
+                "marketing": snap, "bind": None}
+    if attribution_token:
+        got = await _check_token(buyer["id"], attribution_token, now)
         if got["status"] == "ok":
-            rec = await _open_record(buyer, got, "order", now)
-    if rec is None:
-        return {"seller_user_id": None, "seller_distributor_id": None, "marketing": None, "bind": None}
-    owner = await db.users.find_one({"id": rec["hg_user_id"]}, {"_id": 0})
-    ok = bool(owner) and _eligible(owner) and owner["id"] != buyer["id"] and _ts(now) < rec["holds_until"]
-    snap = {"attribution_model": ATTRIBUTION_MODEL, "attribution_id": rec["id"], "source": rec["source"],
-            "link_owner_user_id": rec["hg_user_id"], "first_valid_at": rec["first_valid_at"], "holds_until": rec["holds_until"],
-            **({"link_code": rec["link_code"], "product_id": rec["product_id"]} if rec.get("link_code") else {}),
-            **({} if ok else {"not_earning": "homegenie_not_active"})}
-    return {"seller_user_id": owner["id"] if ok else None, "seller_distributor_id": owner.get("distributor_id") if ok else None,
-            "marketing": snap, "bind": {"id": rec["id"]}}
+            await _save_candidate(buyer, got, "order", now)
+    cands = await db.attribution_candidates.find({"customer_id": buyer["id"], "expires_at": {"$gt": _ts(now)}}, {"_id": 0}) \
+        .sort([("opened_at", -1), ("created_at", -1)]).to_list(50)
+    # most recent first; two links opened in the same second (tokens carry whole seconds) are ordered by when they were recorded
+    cands = sorted(cands + await _legacy_candidates(buyer["id"], now), key=lambda c: (c["opened_at"], c.get("created_at") or ""),
+                   reverse=True)
+    for c in cands:
+        owner = await _usable_owner(c, buyer["id"], now)
+        if owner:
+            snap = {"attribution_model": ATTRIBUTION_MODEL, "basis": "candidate", "candidate_id": c["id"], "source": c.get("source"),
+                    "link_owner_user_id": owner["id"], "opened_at": c["opened_at"], "window_ends_at": c["expires_at"],
+                    **({"link_code": c["link_code"], "product_id": c.get("product_id")} if c.get("link_code") else {})}
+            return {"seller_user_id": owner["id"], "seller_distributor_id": owner.get("distributor_id"), "marketing": snap,
+                    "bind": {"id": c["id"], "legacy": bool(c.get("legacy"))}}
+    return {"seller_user_id": None, "seller_distributor_id": None, "marketing": None, "bind": None}
 
 
 async def bind_order_attribution(order: dict, bind: Optional[dict]) -> None:
-    """After the order is saved: list it on the attribution it fell under (audit trail). Idempotent ($addToSet)."""
+    """After the order is saved: list it on the link opening it was placed through (audit trail). Idempotent ($addToSet)."""
     if bind:
-        await db.customer_attributions.update_one({"id": bind["id"]}, {"$addToSet": {"order_ids": order["id"]}})
+        coll = db.customer_attributions if bind.get("legacy") else db.attribution_candidates
+        await coll.update_one({"id": bind["id"]}, {"$addToSet": {"order_ids": order["id"]}})
+
+
+async def settle_referral_winner(order: dict, buyer_id: str) -> Optional[str]:
+    """Called once per PAID v2 order, before its commission is decided: who earns the 10 % referral commission.
+
+    * The customer already has a winner -> the winner (also when this order was placed through another link: a later link never
+      replaces the winner after the first qualifying purchase).
+    * No winner -> if this order was placed through a link whose HomeGenie is active now, THIS purchase locks that HomeGenie as
+      the customer's winner (one record per customer, `referral_winners._id` = customer id, so two purchases paid at the same time
+      cannot both win: the second one follows whoever won).
+    The order's `seller_user_id` is brought in line with the result (until its commission is decided). Returns the user id or None."""
+    from money_guard import ensure as _guard
+    await _guard("attribution")
+    now = _now_dt()
+    m = order.get("marketing") or {}
+    win = await referral_winner(buyer_id)
+    if not win:
+        cand = order.get("seller_user_id") if m.get("basis") == "candidate" else None
+        owner = await db.users.find_one({"id": cand}, {"_id": 0}) if cand and cand != buyer_id else None
+        if owner and _eligible(owner):
+            doc = {"_id": buyer_id, "customer_id": buyer_id, "hg_user_id": owner["id"], "hg_distributor_id": owner.get("distributor_id"),
+                   "order_id": order["id"], "order_number": order.get("order_number"), "link_code": m.get("link_code"),
+                   "candidate_id": m.get("candidate_id"), "opened_at": m.get("opened_at"), "won_at": _ts(now), "rule": ATTRIBUTION_MODEL}
+            try:
+                await db.referral_winners.insert_one(dict(doc))
+                await log_audit(None, "referral_winner_locked", "referral_winner", buyer_id,
+                                new_value={"hg_user_id": owner["id"], "order_id": order["id"], "link_code": m.get("link_code")})
+            except DuplicateKeyError:
+                pass                                   # another purchase was paid first: it won
+            win = await referral_winner(buyer_id)
+    seller = win["hg_user_id"] if win and win["hg_user_id"] != buyer_id else None
+    if seller and not _eligible(await db.users.find_one({"id": seller}, {"_id": 0})):
+        seller = None                                  # the winner is not active now: nobody earns on this order (never passed on)
+    if win and seller != order.get("seller_user_id"):
+        owner = await db.users.find_one({"id": seller}, {"_id": 0, "distributor_id": 1}) if seller else None
+        await db.orders.update_one({"id": order["id"], "commissions_paid": {"$ne": True}},
+                                   {"$set": {"seller_user_id": seller, "seller_distributor_id": (owner or {}).get("distributor_id"),
+                                             "marketing.settled": {"basis": "winner", "hg_user_id": seller, "at": _ts(now),
+                                                                   "placed_through": order.get("seller_user_id")}}})
+    elif win:
+        await db.orders.update_one({"id": order["id"], "commissions_paid": {"$ne": True}},
+                                   {"$set": {"marketing.settled": {"basis": "winner", "hg_user_id": seller, "at": _ts(now)}}})
+    if not win:
+        return order.get("seller_user_id") if m.get("basis") == "candidate" else None    # an inactive HomeGenie: noted, earns nothing
+    return seller
 
 
 class ClaimIn(BaseModel):
@@ -492,35 +594,33 @@ class ClaimIn(BaseModel):
 @router.post("/attribution/claim")
 async def claim(body: ClaimIn, user: dict = Depends(get_current_user)):
     """Called by the app after sign-in (and when a signed-in customer opens a link) with the referral token this browser holds.
-    Saves the first valid referral to the account. Never replaces an attribution that still holds, never moves its window.
-    Answers with a status only (no HomeGenie identity): recorded | kept_existing | none | invalid | expired | revoked | self |
-    superseded. Retrying is safe: the same token gives the same single record."""
+    Records the link opening on the account (so it counts on any device for its own 15 days). It never decides a winner: that
+    happens at the first paid purchase through a link. Answers with a status only (no HomeGenie identity): recorded |
+    already_recorded | has_winner | none | invalid | expired | revoked | self. Retrying is safe."""
     await rate_limit("hg_claim_user", user["id"])
     now = _now_dt()
-    rec = await _active_record(user["id"], now)
-    if rec:
-        return {"status": "kept_existing", "holds_until": rec["holds_until"]}
+    if await referral_winner(user["id"]):
+        return {"status": "has_winner"}
     if not body.attribution_token:
         return {"status": "none"}
-    got = await _token_referrer(user["id"], body.attribution_token, now)
+    got = await _check_token(user["id"], body.attribution_token, now)
     if got["status"] != "ok":
         return {"status": got["status"]}
-    rec = await _open_record(user, got, "login", now)
-    if rec is None:
-        return {"status": "none"}
-    mine = rec["hg_user_id"] == got["owner"]["id"] and rec["first_valid_at"] == _ts(got["at"])
-    return {"status": "recorded" if mine else "kept_existing", "holds_until": rec["holds_until"]}
+    new = await _save_candidate(user, got, "login", now)
+    return {"status": "recorded" if new else "already_recorded", "counts_until": _ts(got["at"] + ATTRIBUTION_WINDOW)}
 
 
 def public_policy() -> dict:
     days = ATTRIBUTION_WINDOW.days
-    return {"model": ATTRIBUTION_MODEL, "window_days": days, "decision": "OD-P08-01",
-            "text": (f"The first HomeGenie link a customer opens counts for {days} days from that moment. Orders they place in "
-                     f"those {days} days count for that HomeGenie, for any product, and on any phone or computer once they sign "
-                     "in. A link from another HomeGenie opened later does not replace it, and opening a link again does not "
-                     f"extend it. After {days} days their orders no longer count for you. Commission is earned only on paid "
-                     "orders, under the usual rules, and only while your account is active; orders placed while it is not "
-                     "active earn nothing for anyone. Your own purchases never count.")}
+    return {"model": ATTRIBUTION_MODEL, "window_days": days, "decision": DECISION_ID,
+            "text": (f"Each HomeGenie link a customer opens counts for {days} days from that moment. The customer's FIRST paid "
+                     "purchase made through a valid HomeGenie link decides which HomeGenie wins that customer: that purchase and "
+                     "their later purchases count for the winning HomeGenie, and a link from another HomeGenie never replaces the "
+                     "winner. Before that first purchase, the most recently opened link that still counts is the one a purchase "
+                     "is made through. You earn the 10% referral commission only on paid orders, under the usual rules, and only "
+                     "while your account is active; orders while it is not active earn nothing for anyone. Opening a link, "
+                     "registering or inviting someone never earns. Your own purchases count for your own direct-purchase "
+                     "benefit, never as a referral.")}
 
 
 # ----------------------------------------------------------------------------------------------------------------- admin
@@ -530,20 +630,25 @@ async def admin_attribution(admin: dict = Depends(require_admin)):
     return {"policy": {"model": ATTRIBUTION_MODEL, "window_days": ATTRIBUTION_WINDOW.days, "decision": DECISION},
             "public": public_policy(), "links": await db.hg_links.count_documents({}),
             "active_links": await db.hg_links.count_documents({"status": "active"}),
-            "active_attributions": await db.customer_attributions.count_documents({"status": "active", "holds_until": {"$gt": _ts(_now_dt())}}),
-            "attributed_orders": await db.orders.count_documents({"marketing.attribution_id": {"$exists": True}, "seller_user_id": {"$ne": None}}),
-            "change_note": "The attribution rule was set by the owner (OD-P08-01). Changing it needs a new owner decision and a "
-                           "reviewed code change; there is no setting for it."}
+            "open_link_openings": await db.attribution_candidates.count_documents({"expires_at": {"$gt": _ts(_now_dt())}}),
+            "customers_with_winner": await db.referral_winners.count_documents({}),
+            "attributed_orders": await db.orders.count_documents({"marketing.attribution_model": ATTRIBUTION_MODEL,
+                                                                  "seller_user_id": {"$ne": None}}),
+            "change_note": "The attribution rule was set by the founder (work order 2026-12-10, replacing OD-P08-01). Changing it "
+                           "needs a new owner decision and a reviewed code change; there is no setting for it."}
 
 
 @router.get("/admin/marketing/attribution/customers/{customer_id}")
 async def admin_customer_attribution(customer_id: str, admin: dict = Depends(require_admin)):
-    """Read-only, for support and disputes: a customer's attribution history (newest first) and the rule that applied."""
-    rows = await db.customer_attributions.find({"customer_id": customer_id}, {"_id": 0}).sort([("first_valid_at", -1)]).to_list(20)
+    """Read-only, for support and disputes: the customer's winner (if any), the link openings recorded on the account (newest
+    first) and any earlier OD-P08-01 record."""
     now = _ts(_now_dt())
-    for r in rows:
-        r["holds_now"] = r["status"] == "active" and r["holds_until"] > now
-    return {"customer_id": customer_id, "attributions": rows, "window_days": ATTRIBUTION_WINDOW.days}
+    openings = await db.attribution_candidates.find({"customer_id": customer_id}, {"_id": 0}).sort([("opened_at", -1)]).to_list(50)
+    for r in openings:
+        r["counts_now"] = r["expires_at"] > now
+    earlier = await db.customer_attributions.find({"customer_id": customer_id}, {"_id": 0}).sort([("first_valid_at", -1)]).to_list(20)
+    return {"customer_id": customer_id, "winner": await referral_winner(customer_id), "link_openings": openings,
+            "earlier_first_valid_records": earlier, "window_days": ATTRIBUTION_WINDOW.days}
 
 
 @router.get("/admin/marketing/links")

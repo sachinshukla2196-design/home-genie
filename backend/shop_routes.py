@@ -243,9 +243,11 @@ async def _create_order(body: CreateOrder, request: Request, user: dict):
         raise HTTPException(status_code=400, detail="Cash on delivery is not available right now.")
     cod_fee_p = to_paise(settings.get("cod_fee", 0.0)) if cod else 0
 
-    # Attribute the sale to a HomeGenie under OD-P08-01 (homegenie_sharing.resolve_order_attribution): the customer's first valid
-    # referral, for orders placed within 15 days of opening the link, only while that HomeGenie is active and is not the buyer.
+    # Attribute the sale under the "purchase winner" rule (homegenie_sharing.resolve_order_attribution): the customer's winning
+    # HomeGenie if a paid purchase already decided one, otherwise the most recently opened link that still counts (provisional
+    # until the payment is confirmed). Only an active HomeGenie who is not the buyer.
     from homegenie_sharing import resolve_order_attribution, bind_order_attribution
+    from commission import is_commission_eligible
     attribution = await resolve_order_attribution(user, body.attribution_token)
     seller_user_id, seller_did = attribution["seller_user_id"], attribution["seller_distributor_id"]
     marketing = dict(attribution["marketing"] or {})
@@ -275,6 +277,9 @@ async def _create_order(body: CreateOrder, request: Request, user: dict):
         "address": address,
         "seller_user_id": seller_user_id,
         "seller_distributor_id": seller_did,
+        # commission model v2 (founder work order 2026-12-10): the buyer's own 30 % direct-purchase benefit needs the buyer to be an
+        # ACTIVE HomeGenie when the order is placed (decided here, by the server, never by the client) and when it is paid
+        "commission_model": "v2", "hg_benefit_at_order": is_commission_eligible(user),
         **({"marketing": marketing} if marketing else {}),
         "payment_method": "cod" if cod else "online",
         "cod_fee": cod_fee, "cod_fee_paise": cod_fee_p,
@@ -670,7 +675,7 @@ async def razorpay_verify(body: RzpVerifyBody, request: Request, user: dict = De
 WEBHOOK_STALE_SECONDS = 120
 
 
-HG_COMMISSION_TYPES = ["COMMISSION_DIRECT", "COMMISSION_REFERRAL", "COMMISSION_TEAM"]
+HG_COMMISSION_TYPES = ["COMMISSION_DIRECT", "COMMISSION_REFERRAL", "COMMISSION_TEAM", "HG_PURCHASE_BENEFIT", "HG_LINK_COMMISSION"]
 
 
 async def _reserve_refund(order_id: str, event: dict):

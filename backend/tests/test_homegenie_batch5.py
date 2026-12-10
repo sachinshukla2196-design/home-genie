@@ -90,16 +90,22 @@ def test_member_resubmission_after_verification_needs_a_new_check(c):
 
 
 # ================================================================ HG-01: attribution rules behind share links
-# OD-P08-01: a share link is opened (POST /marketing/ref-visit), the server returns a signed referral token for an ACTIVE
-# HomeGenie, and the order carries that token. Each check starts from a customer with no saved attribution.
+# A share link is opened (POST /marketing/ref-visit), the server returns a signed referral token for an ACTIVE HomeGenie, and the
+# order carries that token (purchase-winner rule). Each check starts from a customer with no saved opening and no winner.
 def _token(c, ref):
     r = c.post("/api/marketing/ref-visit", json={"ref": ref or "x"})
     assert r.status_code in (200, 422), r.text
     return ((r.json() if r.status_code == 200 else {}).get("referral") or {}).get("token")
 
 
-def _order(c, ref, who="cust"):
+def _fresh(c, who):
     _run(c, lambda: db.customer_attributions.delete_many({"customer_id": S[who]["id"]}))
+    _run(c, lambda: db.attribution_candidates.delete_many({"customer_id": S[who]["id"]}))
+    _run(c, lambda: db.referral_winners.delete_many({"_id": S[who]["id"]}))
+
+
+def _order(c, ref, who="cust"):
+    _fresh(c, who)
     tok = _token(c, ref)
     r = c.post("/api/orders", json={"items": [{"product_id": "p5", "quantity": 1}], "address": ADDR, "payment_method": "online",
                                     **({"attribution_token": tok} if tok else {})}, headers=_hdr(who))
@@ -119,7 +125,7 @@ def test_inactive_unknown_or_malformed_codes_attribute_nothing(c, ref):
 
 
 def test_a_bare_code_without_a_signed_token_attributes_nothing(c):
-    _run(c, lambda: db.customer_attributions.delete_many({"customer_id": S["cust"]["id"]}))
+    _fresh(c, "cust")
     r = c.post("/api/orders", json={"items": [{"product_id": "p5", "quantity": 1}], "address": ADDR, "payment_method": "online",
                                     "seller_ref": "HG500001"}, headers=_hdr("cust"))
     assert r.status_code == 200

@@ -108,7 +108,7 @@ async def compute(uid: str, start: str, end: str) -> dict:
     }
     m["net_sales_paise"] = m["gross_sales_paise"] - m["refunded_sales_paise"]
     comms = await db.commissions.find({"user_id": uid, "created_at": {"$gte": start, "$lt": end}}, {"_id": 0}).to_list(None)
-    direct = [c for c in comms if c.get("type") == "COMMISSION_DIRECT"]
+    direct = [c for c in comms if c.get("type") in ("COMMISSION_DIRECT", "HG_LINK_COMMISSION")]     # link sales (v1, v2)
     m.update({
         "commission_basis_paise": sum(paise_of(c, "base_paise", "base_amount") for c in direct),
         "commission_earned_paise": sum(paise_of(c, "amount_paise", "amount") for c in comms),
@@ -116,7 +116,8 @@ async def compute(uid: str, start: str, end: str) -> dict:
         "commission_held_paise": sum(comm_net(c) for c in comms if not c.get("released_at") and c.get("status") != "REVERSED"),
         "commission_released_paise": sum(comm_net(c) for c in comms if c.get("released_at")),
         "commission_by_type": {t: sum(comm_net(c) for c in comms if c.get("type") == t)
-                               for t in ("COMMISSION_DIRECT", "COMMISSION_REFERRAL", "COMMISSION_TEAM")},
+                               for t in ("HG_PURCHASE_BENEFIT", "HG_LINK_COMMISSION", "COMMISSION_DIRECT", "COMMISSION_REFERRAL",
+                                         "COMMISSION_TEAM")},
     })
     # P03 (B-022): a request closed as not_reserved never held money, so it is not a withdrawal request in these figures
     wds = await db.withdrawal_requests.find({"user_id": uid, "created_at": {"$gte": start, "$lt": end}, "status": {"$ne": "not_reserved"}},
@@ -183,7 +184,7 @@ async def homegenie_orders(frm: Optional[str] = None, to: Optional[str] = None, 
         .sort([("created_at", -1), ("id", 1)]).to_list(None)
     returned = await _returned_orders([o["id"] for o in rows])
     items = []
-    comms = {c["order_id"]: c for c in await db.commissions.find({"user_id": user["id"], "type": "COMMISSION_DIRECT",
+    comms = {c["order_id"]: c for c in await db.commissions.find({"user_id": user["id"], "type": {"$in": ["HG_LINK_COMMISSION", "COMMISSION_DIRECT"]},
                                                                   "order_id": {"$in": [o["id"] for o in rows]}}, {"_id": 0}).to_list(None)}
     for o in rows:
         st = order_state(o, o["id"] in returned)
@@ -193,7 +194,7 @@ async def homegenie_orders(frm: Optional[str] = None, to: Optional[str] = None, 
         items.append({"order_number": o.get("order_number"), "created_at": o.get("created_at"), "state": st,
                       "goods_paise": goods_paise(o), "refunded_paise": min(paise_of(o, "refunded_paise", "refunded_amount"), goods_paise(o)),
                       "lines": len(o.get("items") or []), "vendors": len({li.get("vendor_id") for li in o.get("items") or []}),
-                      "customer": ((o.get("address") or {}).get("full_name") or "").split(" ")[0][:20],
+                      # no customer name, mobile or e-mail: work order 2026-12-10 (no personal data to HomeGenies unless approved)
                       "commission": None if not c else {"net_paise": comm_net(c), "status": c.get("status"), "released_at": c.get("released_at")}})
     total = len(items)
     return {"items": items[(page - 1) * page_size: page * page_size], **page_meta(total, page, page_size),

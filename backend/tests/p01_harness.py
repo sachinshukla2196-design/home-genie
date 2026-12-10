@@ -85,6 +85,15 @@ class World:
     def comms(self, oid):
         return self.run(lambda: db.commissions.find({"order_id": oid}, {"_id": 0}).to_list(10))
 
+    def kinds(self, oid):
+        """Sorted (type, beneficiary user id) pairs of the order's commission rows."""
+        return sorted((r["type"], r["user_id"]) for r in self.comms(oid))
+
+    def one_each(self, oid, buyer="cust"):
+        """Commission model v2 for an order by an ACTIVE HomeGenie through the seller's link: the buyer's 30 % direct-purchase
+        benefit and the link owner's 10 % referral commission - exactly one row of each, never a duplicate, never anyone else."""
+        return self.kinds(oid) == sorted([("HG_LINK_COMMISSION", self.S["seller"]["id"]), ("HG_PURCHASE_BENEFIT", self.S[buyer]["id"])])
+
     def plan(self, oid):
         return self.run(lambda: db.commission_plans.find_one({"_id": oid}))
 
@@ -114,12 +123,17 @@ class World:
     def stock(self, pid):
         return self.run(lambda: db.products.find_one({"id": pid}, {"_id": 0, "stock": 1}))["stock"]
 
-    def wallet_ok(self):
+    def wallet_ok(self, who=("seller", "cust")):
+        """Every listed person's wallet aggregates equal what their ledger rows imply (model v2 credits both the link owner and
+        the buying HomeGenie, so both wallets are checked by default)."""
         from wallet_reconcile import expected_aggregates
-        rows = self.run(lambda: db.wallet_transactions.find({"user_id": self.S["seller"]["id"]}, {"_id": 0}).to_list(5000))
-        w = self.run(lambda: db.wallets.find_one({"user_id": self.S["seller"]["id"]}, {"_id": 0})) or {}
-        exp = expected_aggregates(rows)
-        return all(exp[f] == w.get(f + "_paise", 0) for f in exp)
+        for k in who:
+            rows = self.run(lambda: db.wallet_transactions.find({"user_id": self.S[k]["id"]}, {"_id": 0}).to_list(5000))
+            w = self.run(lambda: db.wallets.find_one({"user_id": self.S[k]["id"]}, {"_id": 0})) or {}
+            exp = expected_aggregates(rows)
+            if not all(exp[f] == w.get(f + "_paise", 0) for f in exp):
+                return False
+        return True
 
     def act(self, who, cid, action, **kw):
         return self.c.post(f"/api/admin/refund-cases/{cid}/action", headers=hdr(self.S[who]["id"]), json={"action": action, **kw})

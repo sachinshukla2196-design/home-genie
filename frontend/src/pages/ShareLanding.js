@@ -6,8 +6,9 @@ import { claimHeldReferral, holdReferral } from "@/lib/sellerRef";
 import { visitorId } from "@/lib/campaignRef";
 
 /** Programme 08: a HomeGenie's tracked product link (/s/<code>). The server confirms the link and counts the visit (no personal
- *  data) and, for an active HomeGenie, returns a signed referral token. This browser keeps the FIRST such token for 15 days
- *  (OD-P08-01, lib/sellerRef.js) and saves it to the account if the visitor is signed in; then the product opens. Signing in may
+ *  data) and, for an active HomeGenie, returns a signed referral token valid for 15 days from this opening. This browser keeps
+ *  the most recent such token (lib/sellerRef.js) and saves the opening to the account if the visitor is signed in; the server
+ *  decides the purchase winner at the first paid purchase. Then the product opens. Signing in may
  *  be needed first; the token survives that. Invalid, revoked or unavailable links store nothing. */
 const MESSAGES = {
   unknown: "This link is not valid.",

@@ -64,11 +64,11 @@ export default function AdminSettings() {
     <div className="mx-auto max-w-4xl space-y-5">
       <PageHeader title={t("nav.settings")} icon={Settings} />
       <SectionCard title="Commission & Points" icon={Percent}>
-        <p className="-mt-1 mb-4 text-sm text-muted2">Percentages apply to the product price before GST, on qualifying sales made through a HomeGenie share link. Recruitment alone never earns commission.</p>
+        <p className="-mt-1 mb-4 text-sm text-muted2">Percentages apply to the product price before GST, on paid eligible orders placed after 10 Dec 2026. The direct-purchase benefit goes to an active HomeGenie on their own purchases; the referral commission goes to the HomeGenie whose link won the customer (first paid purchase through a valid link). Inviting people never earns anything.</p>
         <div className="grid gap-4 md:grid-cols-2">
-          <F label="Direct sales commission %" type="number" value={s.commission_direct_pct} onChange={set("commission_direct_pct")} testid="set-direct-pct" />
-          <F label="Permanent referral commission %" type="number" value={s.commission_referral_pct} onChange={set("commission_referral_pct")} testid="set-referral-pct" />
-          <p className="text-xs text-muted2 sm:col-span-2" data-testid="set-team-retired">Team commission was retired on 10 Dec 2026: no team or downline commission is calculated. Earlier team commission records are kept for the audit trail and are not released.</p>
+          <F label="Direct-purchase benefit % (HomeGenie's own purchases)" type="number" value={s.commission_direct_pct} onChange={set("commission_direct_pct")} testid="set-direct-pct" />
+          <F label="Referral commission % (purchases through the HomeGenie's links)" type="number" value={s.commission_referral_pct} onChange={set("commission_referral_pct")} testid="set-referral-pct" />
+          <p className="text-xs text-muted2 sm:col-span-2" data-testid="set-team-retired">There is no inviter, team or downline commission (since 10 Dec 2026). Orders placed earlier keep the rules they were placed under; earlier team commission records are kept for the audit trail and are not released.</p>
           <div>
             <F label="Return window (days) before points release" type="number" value={s.return_window_days} onChange={set("return_window_days")} testid="set-return-window" disabled={!mayChangeWindow} />
             {!mayChangeWindow && <p className="mt-1 text-xs text-muted2" data-testid="set-return-window-locked">Only {rolesText("returnWindow")} can change the return window.</p>}

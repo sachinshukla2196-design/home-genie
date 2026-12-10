@@ -798,3 +798,72 @@ Report: `HOME_GENIES_PRODUCT_ALIGNMENT_REPORT.md`.
   89 / 89, CI production build compiled; pyflakes no new warnings; browser 30 / 30 checks, 0 unexpected events (desktop + mobile;
   inactive HomeGenie, customer, admin, active HomeGenie; en + hi). Test servers stopped, throwaway UI database dropped.
 - Not committed.
+
+---
+
+## Commission correction, marketplace alignment, Marketing Studio, demo catalogue (founder work order 2026-12-10, later; uncommitted)
+
+Architecture: [HOME_GENIES_COMMISSION_CORRECTION_AND_MARKETPLACE_ALIGNMENT.md](HOME_GENIES_COMMISSION_CORRECTION_AND_MARKETPLACE_ALIGNMENT.md).
+Decisions: OD-ALIGN-01 and OD-ALIGN-05 are decided by the founder; OD-ATTR-01 … 05 are interpretations to confirm.
+
+### What was built
+- **Commission model v2** (`commission.py`, order stamp `commission_model: "v2"`):
+  - `HG_PURCHASE_BENEFIT`: 30 % to an active buyer;
+  - `HG_LINK_COMMISSION`: 10 % to the winning link HomeGenie;
+  - no inviter or team commission for v2 orders;
+  - v1 orders unchanged and labelled "earlier rule".
+- **Purchase-winner attribution** (`homegenie_sharing.py`):
+  - `attribution_candidates`: each opening has its own 15 days;
+  - `referral_winners`: one per customer, decided at the first paid purchase.
+
+  Fixed while testing: an inactive winner was stamped as the order's seller. Now nobody earns and the order is not stamped.
+- **Points summary** (`GET /api/points/summary`), **reward catalogue and redemption** (`rewards.py`), and **vendor-proposed
+  promotions** (`vendor_promotions.py`).
+- **Frontend:**
+  - the HomeGenie panel A–H (`HomeGeniePanel.js`);
+  - the rewards catalogue, admin rewards, admin and vendor proposal pages;
+  - Studio `?tab=` links, with earnings in points;
+  - 13 Learn tutorials in English and Hindi;
+  - `sellerRef.js` keeps the latest valid token.
+- **Demo catalogue:**
+  - 23 illustrative products with their own images in 4 pillars, from `scripts/demo_catalogue_data.py`;
+  - an isolated demo vendor;
+  - 14 scenarios in `scripts/demo_environment.py`.
+- **New indexes:** attribution candidates and winners, reward items and redemptions, vendor promotion proposals.
+
+### Existing seeder repaired (it had drifted from later rules; each fix follows the current rule)
+- The return-window change now carries the D-05 reason.
+- The UPI confirmation is made by a finance admin with the exact amount (FIN-01).
+- The returns-policy window is opened to 0 during phase A, because release eligibility now follows it.
+- The paid vendor settlement opens and restores the returns-policy window around itself (Decision 3).
+- The link-creation response key was corrected.
+
+### Existing tests changed (expected v1 → v2 changes; every assertion kept as strict or made stricter)
+- Suites: programme01 completion, cross-module, refund integrity and sweeps; refund-return controls; batch12; order-lifecycle
+  races; money-exact; payout eligibility; role eligibility; programme08 marketing; batch5; metrics b13.
+- "One commission" became "exactly one row of each kind, to the right person". This is checked by `p01_harness.World.one_each`
+  and the lifecycle `_one_each`.
+- "Own purchase earns nothing" became "exactly one 30 % benefit to the buyer". The amount is checked: 28,571 paise on ₹1,000
+  including 5 % GST.
+- "One reversal record" became "one per row" (`[1, 1]`). Wallet reconciliation now covers both credited wallets.
+- Isolation resets also clear `attribution_candidates` and `referral_winners`.
+- New tests:
+  - `test_commission_v2.py` (21);
+  - `test_demo_catalogue.py` (5);
+  - `HomeGeniePanel.test.js`: sections, `blockReason`, `discountText`, Learn topics, en/hi key parity.
+
+### Verification (isolated test MongoDB only)
+- Backend: 94 suites, 2,075 tests passed, 0 failed, 0 skipped.
+- Frontend: lint has 0 errors (4 earlier warnings in vendored UI files); unit tests: 16 suites, 98 tests.
+- Live server suites: 96 passed. 6 skipped; these skips already existed: retired flows, no card-gateway credentials, and data
+  from a retired flow.
+- CI production build compiles (`CI=true`).
+- Browser check against the seeded demo environment (production build): 24/24 checks, 0 console, network or page errors.
+  - Desktop 1366 px and mobile 390 px.
+  - Roles: shopper, HomeGenie awaiting approval, active HomeGenie (en and hi), super admin, support admin, demo vendor owner.
+
+### UI defects found by the browser check and fixed
+- On phones the product page showed no product name. A global rule hides every page's h1 because the header carries the title,
+  but on a product page the header only says "Shop". The product h1 is now exempt (`.hg-keep-h1`). This was an existing defect.
+- The dashboard's recent transactions printed raw type codes ("HG LINK COMMISSION"). They now use en/hi labels (`txn.*`).
+

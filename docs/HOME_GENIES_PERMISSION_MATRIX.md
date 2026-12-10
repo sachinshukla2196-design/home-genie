@@ -284,3 +284,23 @@ Every admin write is audited (`marketing_campaign_*`, `hg_link_revoked`); saving
 | Admin "release now" of a legacy team commission (`PUT /api/admin/commissions/{id}/status`, action release) | nobody (409) until OD-ALIGN-03 | — |
 Sharing changes are audited (`marketing_campaign_allow_sharing` / `marketing_campaign_stop_sharing`) and kept in the campaign history.
 The promotions list carries no money and no personal data.
+
+## 17. Commission correction work order (2026-12-10, later, uncommitted) — new endpoints, no role added or broadened
+
+The full table is in [HOME_GENIES_COMMISSION_CORRECTION_AND_MARKETPLACE_ALIGNMENT.md](HOME_GENIES_COMMISSION_CORRECTION_AND_MARKETPLACE_ALIGNMENT.md) §7. Summary:
+
+- **Points.** `GET /api/points/summary` is for HomeGenies only.
+- **Rewards (member).** Members browse and request rewards. Redeeming also needs redemption switched on and an active
+  HomeGenie.
+- **Rewards (admin).**
+  - Create: `super_admin`, `admin`.
+  - Edit: those plus `accounts_admin`.
+  - Make an item available: `super_admin` or `accounts_admin`, and never the last editor.
+  - The redemption switch is `super_admin` only, with a reason.
+  - Approve and fulfil: `super_admin`, `accounts_admin`. The fulfiller must not be the approver.
+- **Vendor proposals.**
+  - The vendor owner only; staff are refused because the area is not mapped for staff.
+  - Admin list: any admin.
+  - Approve: `super_admin`, `accounts_admin`.
+  - Reject, request changes and create the campaign draft: those plus `admin`.
+- Every rule is enforced server-side. The UI hides actions a role cannot take, but it is not the control.

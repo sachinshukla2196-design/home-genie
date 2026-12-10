@@ -1,28 +1,33 @@
 """HOME GENIES commission engine and HomeGenie Points lifecycle.
 
-Approved rules (owner-confirmed 21 Jun 2026):
-  * Base            : product price BEFORE GST (order.subtotal).
-  * Direct   30%    : to the HomeGenie whose share link produced the sale.
-  * Referral 10%    : to the person who invited that HomeGenie (permanent).
-  * Team      5%    : RETIRED 2026-12-10 (owner work order "Product Alignment": no team / downline commission). No NEW team
-                     commission is decided for any order. Records credited before that stay as history (COMMISSION_TEAM): they are
-                     still reversed on refunds, are never released by the cron or by "release now", and wait for the owner's
-                     decision on what happens to them (OD-ALIGN-03).
-  * Credited as PENDING, released to AVAILABLE after the return window.
-  * 1 HomeGenie Point = Rs 1.
+MODEL v2 - founder work order 2026-12-10 ("Commission Correction"), for every order placed from that change on
+(`orders.commission_model == "v2"`):
+  * Base            : product price BEFORE GST (order.subtotal; `commission_base_paise` when goods were never supplied) - the
+                      base approved on 21 Jun 2026, unchanged.
+  * Direct-purchase benefit 30% (HG_PURCHASE_BENEFIT): to the BUYER, when the buyer is an ACTIVE HomeGenie (distributor, green)
+                      both when the order is placed (`hg_benefit_at_order`) and when the payment is confirmed. Never to anyone
+                      else. The purchase that activates a member does not earn it (the member is not active yet).
+  * Referral commission 10% (HG_LINK_COMMISSION): to the HomeGenie whose product link won the customer (homegenie_sharing:
+                      the first PAID purchase through a valid link decides the winner, who keeps the customer for later
+                      purchases). Never to the person who invited anyone. Never on a self-referral.
+  * Inviters, sponsors, teams, downlines: 0 %. Nobody above anyone is looked up.
+  * Both can apply to one order (an active HomeGenie buying through another HomeGenie's link): each rule is independent.
+  * Credited as PENDING, released to AVAILABLE after delivery + the return window, reversed on refunds - the same mechanics,
+    ledger, wallet and release job as before. 1 HomeGenie Point = Rs 1 (unchanged; points are withdrawable under the
+    withdrawal rules).
 
-Eligibility (all must hold, else nothing is credited):
-  1. The order is PAID.
-  2. The sale is attributed to a HomeGenie's share link (order.seller_user_id).
-  3. The seller is an approved HomeGenie (status == "green").
-  4. The seller is NOT the buyer (own purchases earn no direct commission).
-  5. The referral recipient must themselves be an approved HomeGenie.
-  6. Recruitment alone never earns anything - only qualifying product sales do.
+MODEL v1 (history) - orders placed BEFORE that change keep the rule they were placed under: 30% to the HomeGenie whose link
+produced the sale (COMMISSION_DIRECT), 10% to that HomeGenie's inviter (COMMISSION_REFERRAL), nothing on own purchases. Team 5%
+(COMMISSION_TEAM) was retired on 2026-12-10: no new team commission is decided for ANY order; earlier team records are history,
+still reversed on refunds, never released by the cron or by "release now" (OD-ALIGN-03).
+
+Eligibility to be paid (both models): only an active HomeGenie (role distributor, status green). Recruitment never earns.
 """
 import logging
 from core import (db, now_iso, new_id, get_settings, add_wallet_transaction, wallet_apply,
                  create_notification, log_audit)
 from datetime import datetime, timezone
+from typing import Optional
 from money import to_paise, paise_to_float, mul_pct, paise_of
 from cod_rules import collection_is_proven
 from pymongo.errors import DuplicateKeyError
@@ -34,8 +39,13 @@ REFERRAL_PCT_KEY = "commission_referral_pct"
 TEAM_PCT_KEY = "commission_team_pct"
 RETURN_WINDOW_KEY = "return_window_days"
 
-TXN_DIRECT = "COMMISSION_DIRECT"
-TXN_REFERRAL = "COMMISSION_REFERRAL"
+TXN_DIRECT = "COMMISSION_DIRECT"          # v1 history: 30 % to the link HomeGenie
+TXN_REFERRAL = "COMMISSION_REFERRAL"      # v1 history: 10 % to that HomeGenie's inviter
+TXN_PURCHASE_BENEFIT = "HG_PURCHASE_BENEFIT"    # v2: 30 % direct-purchase benefit to the buying (active) HomeGenie
+TXN_LINK = "HG_LINK_COMMISSION"                 # v2: 10 % referral commission to the winning link HomeGenie
+COMMISSION_MODEL_V2 = "v2"
+ALL_COMMISSION_TYPES = ("COMMISSION_DIRECT", "COMMISSION_REFERRAL", "COMMISSION_TEAM", "HG_PURCHASE_BENEFIT", "HG_LINK_COMMISSION")
+LINK_SALE_TYPES = ("HG_LINK_COMMISSION", "COMMISSION_DIRECT")    # what a HomeGenie earned on sales through their links (v2, v1)
 TXN_TEAM = "COMMISSION_TEAM"          # legacy only: no new record of this type is created (team commission retired)
 TEAM_COMMISSION_RETIRED_ON = "2026-12-10"
 TEAM_RETIRED_DETAIL = ("Team commission was retired on 2026-12-10. Earlier team commission records are kept for the audit trail "
@@ -126,8 +136,68 @@ async def funding_snapshot(order: dict, commission_paise: int) -> dict:
             "vendors_without_agreement": missing, "cost_of_goods": "not_modelled", "agreement_date": on}
 
 
-async def _freeze_plan(order: dict, seller_id: str):
-    """Decide the recipients and exact amounts ONCE, with the approved rules, and store them as the distribution plan.
+async def purchase_benefit_owner(order: dict) -> Optional[dict]:
+    """v2: the buyer, if they earn the 30 % direct-purchase benefit on this order - an ACTIVE HomeGenie when the order was placed
+    (`hg_benefit_at_order`, decided by the server at order time) AND still one now. Otherwise None."""
+    if order.get("commission_model") != COMMISSION_MODEL_V2 or order.get("hg_benefit_at_order") is not True:
+        return None
+    return await _approved(order.get("user_id"))
+
+
+def _item(person: dict, pct: float, txn_type: str, label: str, seller: Optional[dict], base_p: int) -> Optional[dict]:
+    amount_p = mul_pct(base_p, pct)          # exact, rounded half-up to the paisa
+    if amount_p <= 0:
+        return None
+    return {"type": txn_type, "label": label, "user_id": person["id"], "distributor_id": person.get("distributor_id"),
+            "percent": pct, "amount_paise": amount_p, "seller_user_id": (seller or {}).get("id"),
+            "seller_distributor_id": (seller or {}).get("distributor_id")}
+
+
+async def _v2_items(order: dict, seller_id: Optional[str], settings: dict, base_p: int):
+    """MODEL v2: the buyer's own 30 % benefit and the winning link HomeGenie's 10 %. Nobody else is looked up."""
+    items, note = [], None
+    buyer_id = order.get("user_id")
+    buyer = await purchase_benefit_owner(order)
+    if buyer:
+        it = _item(buyer, float(settings.get(DIRECT_PCT_KEY, 30.0)), TXN_PURCHASE_BENEFIT, "Direct-purchase benefit", None, base_p)
+        if it:
+            items.append(it)
+    if seller_id and seller_id != buyer_id:
+        seller = await _approved(seller_id)
+        if seller:
+            it = _item(seller, float(settings.get(REFERRAL_PCT_KEY, 10.0)), TXN_LINK, "Referral commission (product link)", seller, base_p)
+            if it:
+                items.append(it)
+        else:
+            note = "seller_not_approved"
+    return items, note
+
+
+async def _v1_items(order: dict, seller_id: str, settings: dict, base_p: int):
+    """MODEL v1 (orders placed before 2026-12-10's change keep it): 30 % to the link HomeGenie, 10 % to that HomeGenie's inviter.
+    Team commission (one more level up) was retired on 2026-12-10: nobody is looked up for it and TEAM_PCT_KEY is never read."""
+    items, note = [], None
+    seller = await _approved(seller_id)
+    if not seller:
+        return items, "seller_not_approved"
+    # The referrer is found exactly as before Phase 3B.4 (through green accounts); eligibility to be PAID is then checked separately.
+    referrer_link = await _green(seller.get("sponsor_user_id"))
+    referrer = referrer_link if is_commission_eligible(referrer_link) else None
+    buyer_id = order.get("user_id")
+    for person, pct, txn_type, label in ((seller, float(settings.get(DIRECT_PCT_KEY, 30.0)), TXN_DIRECT, "Direct sales commission"),
+                                         (referrer, float(settings.get(REFERRAL_PCT_KEY, 10.0)), TXN_REFERRAL, "Referral commission")):
+        if not person or pct <= 0:
+            continue
+        if buyer_id and person["id"] == buyer_id:
+            continue          # v1: nobody earns on their own purchase; the skipped amount stays unpaid and is not redirected
+        it = _item(person, pct, txn_type, label, seller, base_p)
+        if it:
+            items.append(it)
+    return items, note
+
+
+async def _freeze_plan(order: dict, seller_id: Optional[str]):
+    """Decide the recipients and exact amounts ONCE, with the rules of the order's model, and store them as the distribution plan.
     The plan is created with a single insert keyed by the order id, so only one attempt can create it. Retries use the
     stored plan, so a referral or approval changing later cannot alter what was decided. Returns an error code or None."""
     settings = await get_settings()
@@ -140,38 +210,14 @@ async def _freeze_plan(order: dict, seller_id: str):
     if isinstance(order.get("commission_base_paise"), int) and 0 <= order["commission_base_paise"] < base_p:
         base_p = order["commission_base_paise"]      # audit C-8: goods a vendor never supplied on a COD order earn nothing
     sym = settings.get("currency_symbol", "Rs ")
-    seller = await _approved(seller_id)
-    items, note = [], None
-    if not seller:
-        note = "seller_not_approved"
-    else:
-        # The referrer is found exactly as before Phase 3B.4 (through green accounts); eligibility to be PAID is then checked
-        # separately. Team commission (one more level up) was retired on 2026-12-10: nobody is looked up for it and the
-        # TEAM_PCT_KEY setting is never read here, whatever its stored value. Nothing is redirected to anyone else.
-        referrer_link = await _green(seller.get("sponsor_user_id"))
-        referrer = referrer_link if is_commission_eligible(referrer_link) else None
-        plan = [
-            (seller, float(settings.get(DIRECT_PCT_KEY, 30.0)), TXN_DIRECT, "Direct sales commission"),
-            (referrer, float(settings.get(REFERRAL_PCT_KEY, 10.0)), TXN_REFERRAL, "Referral commission"),
-        ]
-        buyer_id = order.get("user_id")
-        for person, pct, txn_type, label in plan:
-            if not person or pct <= 0:
-                continue
-            if buyer_id and person["id"] == buyer_id:
-                continue          # nobody earns on their own purchase, in any role; the skipped amount stays unpaid and is not redirected
-            amount_p = mul_pct(base_p, pct)          # exact, rounded half-up to the paisa
-            if amount_p <= 0:
-                continue
-            items.append({"type": txn_type, "label": label, "user_id": person["id"], "distributor_id": person.get("distributor_id"),
-                          "percent": pct, "amount_paise": amount_p, "seller_user_id": seller["id"],
-                          "seller_distributor_id": seller.get("distributor_id")})
+    v2 = order.get("commission_model") == COMMISSION_MODEL_V2
+    items, note = await (_v2_items if v2 else _v1_items)(order, seller_id, settings, base_p)
     funding = await funding_snapshot(order, sum(i["amount_paise"] for i in items))
     if not funding["sufficient"]:
         logger.warning("order %s: commission %s paise exceeds platform revenue %s paise (flagged, not changed)",
                        order.get("id"), funding["commission_paise"], funding["platform_revenue_paise"])
     doc = {"_id": order["id"], "order_id": order["id"], "order_number": order["order_number"], "items": items, "funding": funding,
-           "eligibility_rule": ELIGIBILITY_RULE,
+           "eligibility_rule": ELIGIBILITY_RULE, "model": COMMISSION_MODEL_V2 if v2 else "v1",
            "base_paise": base_p, "base": paise_to_float(base_p), "currency_symbol": sym, "window": window,
            "created_at": now_iso(), "completed_at": None}
     try:
@@ -266,10 +312,15 @@ async def resume_distribution(order_id: str) -> dict:
 async def distribute_sale_commissions(order: dict, buyer: dict, request=None) -> dict:
     """Credit PENDING commissions for one paid order. Crash-safe and idempotent (see financial_ops and the plan above).
 
+    v2 orders: before anything is decided, the customer's referral winner is settled (homegenie_sharing.settle_referral_winner:
+    the first paid purchase through a valid link locks the winner; later orders follow it), then the plan pays the buyer's
+    direct-purchase benefit and the winner's referral commission. v1 orders keep the rule they were placed under.
+
     The order flag is set only after every recipient is complete. An order flagged before this change (no plan) is never
     re-paid: it is reported by distribution_audit() instead."""
+    v2 = order.get("commission_model") == COMMISSION_MODEL_V2
     seller_id = order.get("seller_user_id")
-    if not seller_id or seller_id == buyer.get("id"):
+    if not v2 and (not seller_id or seller_id == buyer.get("id")):
         return {"credited": 0, "reason": "no_attributed_seller"}
     if order.get("payment_method") == "cod" and not collection_is_proven(order):
         # defence in depth: a manual exception, an unresolved hold, a short collection or a missing record never earns commission
@@ -278,6 +329,11 @@ async def distribute_sale_commissions(order: dict, buyer: dict, request=None) ->
         current = await db.orders.find_one({"id": order["id"]}, {"_id": 0, "commissions_paid": 1})
         if (current or {}).get("commissions_paid"):
             return {"credited": 0, "reason": "already_processed"}      # historical flag without a plan: never re-paid
+        if v2:
+            from homegenie_sharing import settle_referral_winner
+            seller_id = await settle_referral_winner(order, order.get("user_id") or buyer.get("id"))
+            if not seller_id and await purchase_benefit_owner(order) is None:
+                return {"credited": 0, "reason": "no_attributed_seller"}
         error = await _freeze_plan(order, seller_id)
         if error:
             return {"credited": 0, "reason": error}

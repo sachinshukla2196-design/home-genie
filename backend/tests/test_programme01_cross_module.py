@@ -209,7 +209,7 @@ def test_07_crash_after_payment_success(w, monkeypatch):
     monkeypatch.undo()
     w.run(order_completion.repair_incomplete_completions)
     r = reconcile(w, o["id"], [pa])
-    assert r["goods"] == r["paid"] and len(w.comms(o["id"])) == 1 and "completion_due" not in r["order"]
+    assert r["goods"] == r["paid"] and w.one_each(o["id"]) and "completion_due" not in r["order"]
 
 
 # 8 ---------------------------------------------------------------------------------------------------------------------------
@@ -221,7 +221,7 @@ def test_08_duplicate_payment_event(w):
     [t.start() for t in ts]
     [t.join() for t in ts]
     r = reconcile(w, o["id"], [pa])
-    assert len(w.ledger(o["id"], "SALE_COLLECTED")) == 1 and len(w.comms(o["id"])) == 1 and r["goods"] == r["paid"]
+    assert len(w.ledger(o["id"], "SALE_COLLECTED")) == 1 and w.one_each(o["id"]) and r["goods"] == r["paid"]
 
 
 # 9 ---------------------------------------------------------------------------------------------------------------------------

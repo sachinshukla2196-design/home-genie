@@ -1,5 +1,10 @@
 # Home Genies — Product Alignment, Marketing Studio, Earnings & Production Readiness (2026-12-10, uncommitted)
 
+> **Superseded in part (2026-12-10, later).** The founder's commission-correction work order decided OD-ALIGN-01 (30 % on a
+> HomeGenie's own purchases, 10 % to the winning link HomeGenie, 0 % to inviters) and OD-ALIGN-05 (purchase-winner attribution).
+> Statements below that describe "30 % to the link HomeGenie / 10 % to the inviter" or "first valid link wins" are history.
+> See [HOME_GENIES_COMMISSION_CORRECTION_AND_MARKETPLACE_ALIGNMENT.md](HOME_GENIES_COMMISSION_CORRECTION_AND_MARKETPLACE_ALIGNMENT.md).
+
 Work order: "Autonomous Product Alignment, Marketing Studio, Earnings & Production-Readiness". Branch `programme-03-payments-finance`,
 HEAD `e56f842` (= `origin/main`), on top of the uncommitted Programme 08 work (63 paths before this work order). Nothing committed,
 pushed, deployed or migrated.

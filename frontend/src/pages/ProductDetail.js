@@ -32,8 +32,8 @@ export default function ProductDetail() {
   // CAT-01: products with real variants (own SKU, price, stock) are bought by variant SKU; the server requires it.
   const [vsku, setVsku] = useState("");
   const { user } = useAuth();
-  // HG-01 / OD-P08-01: an activated HomeGenie shares THIS product with their own link; if it is the customer's first valid
-  // HomeGenie link, the customer's orders in the next 15 days are attributed to them.
+  // HG-01: an activated HomeGenie shares THIS product with their own link; if the customer's first paid purchase comes through it
+  // (within 15 days of opening it), that HomeGenie becomes the customer's referral winner and earns 10% on their purchases.
   const canShare = user?.role === "distributor" && user?.status === "green" && !!user?.distributor_id;
   // Programme 08: the HomeGenie's tracked link for this product (/s/<code>, no member ID in the URL). More options: /app/studio.
   const share = async () => {
@@ -110,7 +110,7 @@ export default function ProductDetail() {
         <Stagger className="hg-card min-w-0 space-y-5 p-5 sm:p-6">
           <StaggerItem>
             {p.category && <span className="inline-flex rounded-full bg-hg-violet/15 px-3 py-1 text-xs font-semibold text-hg-violet ring-1 ring-hg-lavender/25 dark:text-hg-lavender">{p.category}</span>}
-            <h1 className="mt-3 break-words font-display text-2xl font-semibold text-ink sm:text-3xl">{lang === "hi" && p.name_hi ? p.name_hi : p.name}</h1>
+            <h1 className="hg-keep-h1 mt-3 break-words font-display text-2xl font-semibold text-ink sm:text-3xl">{lang === "hi" && p.name_hi ? p.name_hi : p.name}</h1>
             <div className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <span className="font-display text-3xl font-semibold tabular-nums text-hg-violet dark:text-hg-lavender">{money(unitPrice)}</span>
               {off > 0 && <span className="text-lg text-muted2 line-through">{money(unitMrp)}</span>}

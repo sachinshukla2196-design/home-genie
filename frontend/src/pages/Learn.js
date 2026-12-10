@@ -8,91 +8,124 @@ import { useI18n } from "@/context/I18nContext";
 import { API } from "@/lib/api";
 
 /**
- * Learn: plain-language guides (product-alignment work order, 2026-12-10). Every statement describes what the app DOES today:
- *   activation = backend/activation_rules.py · commission = backend/commission.py (rates read live from /settings/public)
- *   15-day first-link rule = backend/homegenie_sharing.py (OD-P08-01) · badges = backend/badges.py (thresholds read live)
- *   rewards: there is no catalogue, so none is described or promised · no team / downline topic exists (retired 2026-12-10).
- * No video is linked: none has been made, so nothing is shown as playable.
+ * Learn: 13 plain-language tutorials (founder work order 2026-12-10, Part 10). Every statement describes what the app DOES today:
+ *   activation = backend/activation_rules.py · 30% / 10% = backend/commission.py model v2 (rates read live from /settings/public)
+ *   purchase-winner rule and 15-day link window = backend/homegenie_sharing.py · badges = backend/badges.py (thresholds read live)
+ *   rewards = backend/rewards.py (catalogue from the server; requests only when an admin has opened them)
+ * There is no team, downline or recruitment topic. No video is linked: none has been made, so nothing is shown as playable.
  */
 const R = "₹";
 
-function topics(lang, x) {
+export function learnTopics(lang, x) {
   const hi = lang === "hi";
   const direct = x.direct ?? 30, referral = x.referral ?? 10;
+  const T = (id, en, hin, pEn, pHi) => ({ id, t: hi ? hin : en, p: hi ? pHi : pEn });
   return [
-    { id: "start", t: hi ? "शुरुआत: खरीदारी" : "Getting started: shopping", p: hi ? [
-      "खाता बनाकर उत्पाद देखें, कार्ट में डालें और ऑर्डर करें। सभी कीमतों में जीएसटी शामिल है।",
-      "आपके लिए उपलब्ध ऑफ़र होम पेज पर दिखते हैं। प्रचार संदेश केवल तब मिलते हैं जब आपने सूचनाएँ पेज में ऑफ़र चालू किए हों; ऑर्डर और खाते की सूचनाएँ इनसे अलग हैं।",
-      "किसी होम जीनी के लिंक से आने पर भी आपकी कीमत वही रहती है; होम जीनी का कमीशन आपकी कीमत में नहीं जुड़ता।",
-    ] : [
-      "Create an account, browse products, add them to your cart and order. All prices include GST.",
-      "Offers available to you appear on the home page. Promotional messages reach you only if you turn offers on in Notifications; order and account notices are separate from them.",
-      "Arriving through a HomeGenie's link does not change your price; the HomeGenie's commission is not added to what you pay.",
-    ] },
-    { id: "activation", t: hi ? "सक्रिय होम जीनी कैसे बनें" : "Becoming an active HomeGenie", p: hi ? [
-      `${R}2,500 या उससे अधिक (जीएसटी से पहले) का एक ऑर्डर करें। जीएसटी और कैश ऑन डिलीवरी शुल्क नहीं गिने जाते, और कई छोटे ऑर्डर जोड़े नहीं जाते।`,
-      "ऑर्डर का भुगतान होना चाहिए (या कैश ऑन डिलीवरी पूरी वसूल होनी चाहिए) और वह रद्द या रिफ़ंड नहीं होना चाहिए। फिर हमारी टीम उसकी समीक्षा कर आपका खाता सक्रिय करती है; यह अपने-आप नहीं होता।",
-      "केवल खाता बनाने से होम जीनी लाभ नहीं मिलते। कार्ट में आप देख सकती हैं कि आपका ऑर्डर जीएसटी से पहले कितने का है।",
-    ] : [
+    T("welcome", "1. Welcome to HOME GENIES", "1. होम जीनीज़ में स्वागत है", [
+      "HOME GENIES is a marketplace for sarees, fashion, beauty and household products. Anyone can create an account and shop.",
+      "A HomeGenie is a shopper who has qualified with one purchase and our team's approval. HomeGenies get a benefit on their own purchases and can share product links with people they know.",
+      "HOME GENIES is not a team or recruitment scheme: inviting people never earns anything.",
+    ], [
+      "होम जीनीज़ साड़ी, फ़ैशन, ब्यूटी और घरेलू उत्पादों का बाज़ार है। कोई भी खाता बनाकर खरीदारी कर सकता है।",
+      "होम जीनी वह ग्राहक है जो एक खरीदारी और हमारी टीम की स्वीकृति से योग्य हुई है। होम जीनी को अपनी खरीदारी पर लाभ मिलता है और वह परिचितों के साथ उत्पाद लिंक शेयर कर सकती है।",
+      "होम जीनीज़ कोई टीम या भर्ती योजना नहीं है: किसी को आमंत्रित करने से कभी कुछ नहीं मिलता।",
+    ]),
+    T("user-vs-hg", "2. Regular shopper or HomeGenie?", "2. सामान्य ग्राहक या होम जीनी?", [
+      "A regular shopper browses, buys at the shown price and gets the offers available to customers, including when arriving through a HomeGenie's link.",
+      `An active HomeGenie also gets a ${direct}% direct-purchase benefit on their own eligible purchases, a ${referral}% referral commission on purchases through their product links, points, milestones and the rewards catalogue.`,
+      "Creating an account alone does not make anyone a HomeGenie.",
+    ], [
+      "सामान्य ग्राहक उत्पाद देखता है, दिखाई गई कीमत पर खरीदता है और ग्राहकों के लिए उपलब्ध ऑफ़र पाता है, होम जीनी के लिंक से आने पर भी।",
+      `सक्रिय होम जीनी को इसके अलावा अपनी योग्य खरीदारी पर ${direct}% प्रत्यक्ष-खरीद लाभ, अपने उत्पाद लिंक से हुई खरीदारी पर ${referral}% रेफ़रल कमीशन, पॉइंट्स, उपलब्धियाँ और रिवॉर्ड सूची मिलती है।`,
+      "केवल खाता बनाने से कोई होम जीनी नहीं बनता।",
+    ]),
+    T("activation", `3. How to qualify with the ${R}2,500 purchase`, `3. ${R}2,500 की खरीदारी से योग्य कैसे बनें`, [
       `Place one order of ${R}2,500 or more before GST. GST and the cash-on-delivery fee do not count, and several smaller orders are not added together.`,
       "The order must be paid (or its cash on delivery fully collected) and not cancelled or refunded. Our team then reviews it and activates your account; it is not automatic.",
-      "Creating an account alone gives no HomeGenie benefits. Your cart shows how much your order is worth before GST.",
-    ] },
-    { id: "commission", t: hi ? "कमीशन कैसे काम करता है" : "How commission works", p: hi ? [
-      `जब कोई ग्राहक आपके उत्पाद लिंक से योग्य खरीदारी करता है, तो आपको जीएसटी से पहले की कीमत का ${direct}% डायरेक्ट बिक्री कमीशन मिलता है।`,
-      `रेफ़रल कमीशन (${referral}%) उस सक्रिय होम जीनी को मिलता है जिसने विक्रेता होम जीनी को जोड़ा था, उसी बिक्री पर। केवल किसी को जोड़ने से कभी कुछ नहीं मिलता।`,
-      "आपकी अपनी खरीदारी पर कोई कमीशन नहीं मिलता। कोई टीम या डाउनलाइन कमीशन नहीं है।",
-      "कमीशन पहले 'लंबित' रहता है और डिलीवरी व वापसी अवधि के बाद जारी होता है। रिफ़ंड या रद्द होने पर वह वापस लिया जाता है।",
-    ] : [
-      `When a customer makes an eligible purchase through your product link, you get a ${direct}% direct sales commission on the price before GST.`,
-      `Referral commission (${referral}%) goes to the active HomeGenie who introduced the selling HomeGenie, on that same sale. Introducing someone never earns anything on its own.`,
-      "Your own purchases do not earn commission. There is no team or downline commission.",
-      "Commission starts as pending and is released after delivery and the return window. If the order is refunded or cancelled, it is taken back.",
-    ] },
-    { id: "links", t: hi ? "उत्पाद लिंक बनाना और शेयर करना" : "Creating and sharing product links", p: hi ? [
-      "'उत्पाद शेयर करें' में कोई उत्पाद चुनें और 'मेरा लिंक पाएँ' दबाएँ। हर उत्पाद का आपका अपना लिंक और QR कोड होता है।",
-      "व्हाट्सऐप, फ़ेसबुक या अन्य ऐप खुलते हैं; पोस्ट तभी शेयर होती है जब आप वहाँ भेजें। लिंक कॉपी करने पर ऐप पुष्टि दिखाता है।",
-      "जब कोई एडमिन किसी प्रचार को शेयर करने की अनुमति देता है, वह 'प्रचार' टैब में दिखता है।",
-    ] : [
-      "In Share products, choose a product and tap Get my link. Each product has your own link and QR code.",
-      "WhatsApp, Facebook or another app opens; a post is shared only when you send it there. Copying shows a confirmation only when the copy worked.",
-      "When an admin allows a promotion to be shared, it appears in the Promotions tab.",
-    ] },
-    { id: "referral", t: hi ? "रेफ़रल खरीदारी और 15 दिन का नियम" : "Referral purchases and the 15-day rule", p: hi ? [
-      "जिस होम जीनी का लिंक ग्राहक ने पहले खोला, वही 15 दिनों तक उस ग्राहक के ऑर्डर के लिए गिना जाता है। बाद का कोई और लिंक उसे नहीं बदलता।",
-      "15 दिन लिंक खोलने के समय से गिने जाते हैं; लिंक दोबारा खोलने या साइन इन करने से अवधि नहीं बढ़ती। 15 दिन के बाद के ऑर्डर पर कमीशन नहीं मिलता।",
-      "ग्राहक कभी भी खरीदारी कर सकता है; 15 दिन केवल कमीशन तय करते हैं। आपको ग्राहकों के नाम या संपर्क नहीं दिखते।",
-    ] : [
-      "The HomeGenie whose link a customer opened first counts for that customer's orders for 15 days. A later link from anyone else does not replace it.",
-      "The 15 days run from when the link was opened; opening it again or signing in does not extend them. Orders after the 15 days earn no commission.",
-      "Customers can shop at any time; the 15 days only decide commission. You never see customers' names or contact details.",
-    ] },
-    { id: "points", t: hi ? "पॉइंट्स और कमाई देखना" : "Tracking points and earnings", p: hi ? [
-      "कमीशन होम जीनी पॉइंट्स के रूप में जमा होता है: 1 पॉइंट = ₹1। 'उत्पाद शेयर करें' के 'कमाई' टैब और वॉलेट में लंबित, जारी और वापस लिए गए पॉइंट्स दिखते हैं।",
-      "जारी पॉइंट्स के लिए आप निकासी नियमों के अनुसार निकासी का अनुरोध कर सकती हैं।",
-    ] : [
-      "Commission is credited as HomeGenie Points: 1 point = ₹1. The Earnings tab in Share products and your wallet show pending, released and reversed points.",
-      "You can ask to withdraw released points under the withdrawal rules.",
-    ] },
-    { id: "badges", t: hi ? "मासिक बैज (व्यक्तिगत उपलब्धि)" : "Monthly badges (personal milestones)", p: hi ? [
-      `बैज इस महीने आपके लिंक से हुई भुगतान की गई बिक्री के मूल्य (जीएसटी से पहले) पर मिलते हैं${x.tiers ? `: ${x.tiers}` : ""}।`,
-      "बैज केवल मान्यता हैं: वे कमीशन दर नहीं बदलते, पॉइंट्स नहीं देते और टीम या किसी को जोड़ने पर निर्भर नहीं हैं।",
-    ] : [
-      `Badges follow the value (before GST) of paid sales through your links this month${x.tiers ? `: ${x.tiers}` : ""}.`,
-      "Badges are recognition only: they do not change your commission rate, add points or depend on a team or on introducing anyone.",
-    ] },
-    { id: "rewards", t: hi ? "रिवॉर्ड" : "Rewards", p: hi ? [
-      "अभी कोई रिवॉर्ड सूची नहीं है, इसलिए पॉइंट्स को वस्तुओं से नहीं बदला जा सकता। यदि रिवॉर्ड जोड़े जाते हैं, तो हर रिवॉर्ड अपने आवश्यक पॉइंट्स और उपलब्धता के साथ 'रिवॉर्ड' में दिखेगा। अभी किसी रिवॉर्ड का वादा नहीं है।",
-    ] : [
-      "There is no rewards catalogue yet, so points cannot be exchanged for items. If rewards are added, each will appear in Rewards with the points it needs and whether it is available. No reward is promised today.",
-    ] },
-    { id: "tips", t: hi ? "शेयर करने के सुझाव और सहायता" : "Sharing tips and help", p: hi ? [
-      "केवल उन्हीं उत्पादों को शेयर करें जिन पर आपको भरोसा है, और केवल उन लोगों से जो आपसे सुनना चाहते हैं। कमाई या परिणाम का वादा न करें।",
-      "किसी ऑर्डर, भुगतान या खाते के प्रश्न के लिए सहायता पेज देखें।",
-    ] : [
-      "Share only products you trust, and only with people who want to hear from you. Never promise earnings or results.",
-      "For any order, payment or account question, open the Support page.",
-    ] },
+      "Your cart shows how much your order is worth before GST and how much more is needed.",
+    ], [
+      `${R}2,500 या उससे अधिक (जीएसटी से पहले) का एक ऑर्डर करें। जीएसटी और कैश ऑन डिलीवरी शुल्क नहीं गिने जाते, और कई छोटे ऑर्डर जोड़े नहीं जाते।`,
+      "ऑर्डर का भुगतान होना चाहिए (या कैश ऑन डिलीवरी पूरी वसूल होनी चाहिए) और वह रद्द या रिफ़ंड नहीं होना चाहिए। फिर हमारी टीम उसकी समीक्षा कर आपका खाता सक्रिय करती है; यह अपने-आप नहीं होता।",
+      "कार्ट में दिखता है कि आपका ऑर्डर जीएसटी से पहले कितने का है और कितना और चाहिए।",
+    ]),
+    T("benefit", `4. Your ${direct}% direct-purchase benefit`, `4. आपका ${direct}% प्रत्यक्ष-खरीद लाभ`, [
+      `When you buy for yourself as an active HomeGenie, ${direct}% of the price before GST is credited to you as pending HomeGenie Points. You do not need to resell anything.`,
+      "The points become available after delivery and the return window. If the order is refunded or cancelled, they are taken back.",
+      "Orders placed before your role was active do not count. The benefit is yours alone; nobody who invited you receives anything from it.",
+    ], [
+      `सक्रिय होम जीनी के रूप में अपने लिए खरीदने पर जीएसटी से पहले की कीमत का ${direct}% आपको लंबित होम जीनी पॉइंट्स के रूप में मिलता है। कुछ भी दोबारा बेचने की ज़रूरत नहीं।`,
+      "डिलीवरी और वापसी अवधि के बाद पॉइंट्स उपलब्ध हो जाते हैं। ऑर्डर रिफ़ंड या रद्द होने पर वे वापस ले लिए जाते हैं।",
+      "भूमिका सक्रिय होने से पहले के ऑर्डर नहीं गिने जाते। यह लाभ केवल आपका है; आपको आमंत्रित करने वाले को इससे कुछ नहीं मिलता।",
+    ]),
+    T("start", "5. How to browse and shop", "5. उत्पाद कैसे देखें और खरीदें", [
+      "Open Shop, choose a category (Sarees, Fashion, Beauty, Household), open a product, choose a size or colour if offered, and add it to your cart.",
+      "All prices include GST. Offers available to you appear on the home page. Promotional messages reach you only if you turn offers on in Notifications.",
+      "Arriving through a HomeGenie's link does not change your price; the HomeGenie's commission is not added to what you pay.",
+    ], [
+      "दुकान खोलें, श्रेणी चुनें (साड़ी, फ़ैशन, ब्यूटी, घरेलू), उत्पाद खोलें, साइज़ या रंग हो तो चुनें, और कार्ट में डालें।",
+      "सभी कीमतों में जीएसटी शामिल है। आपके लिए उपलब्ध ऑफ़र होम पेज पर दिखते हैं। प्रचार संदेश केवल तब मिलते हैं जब आपने सूचनाएँ पेज में ऑफ़र चालू किए हों।",
+      "किसी होम जीनी के लिंक से आने पर भी आपकी कीमत वही रहती है; होम जीनी का कमीशन आपकी कीमत में नहीं जुड़ता।",
+    ]),
+    T("links", "6. How to create your product link", "6. अपना उत्पाद लिंक कैसे बनाएँ", [
+      "In Share products, choose a product and tap Get my link. Each product has your own link and QR code; it does not show your member ID.",
+      "Links work only while your HomeGenie role is active. You can find all your links again under My links.",
+    ], [
+      "'उत्पाद शेयर करें' में कोई उत्पाद चुनें और 'मेरा लिंक पाएँ' दबाएँ। हर उत्पाद का आपका अपना लिंक और QR कोड होता है; उसमें आपका सदस्य आईडी नहीं दिखता।",
+      "लिंक तभी काम करते हैं जब आपकी होम जीनी भूमिका सक्रिय हो। 'मेरे लिंक' में आप अपने सभी लिंक फिर से देख सकती हैं।",
+    ]),
+    T("sharing", "7. Sharing on WhatsApp and social apps", "7. व्हाट्सऐप और सोशल ऐप पर शेयर करना", [
+      "From the share window, tap WhatsApp or Facebook: the app opens and the post is shared only when you send it there. Instagram has no web share link, so the link is copied for a story sticker or your bio.",
+      "Copying shows a confirmation only when the copy worked. You can also download the QR code.",
+      "Share only with people who know you and want to hear from you. Never promise earnings or results.",
+    ], [
+      "शेयर विंडो से व्हाट्सऐप या फ़ेसबुक दबाएँ: ऐप खुलता है और पोस्ट तभी शेयर होती है जब आप वहाँ भेजें। इंस्टाग्राम का वेब शेयर लिंक नहीं है, इसलिए लिंक स्टोरी स्टिकर या बायो के लिए कॉपी होता है।",
+      "कॉपी सफल होने पर ही पुष्टि दिखती है। आप QR कोड भी डाउनलोड कर सकती हैं।",
+      "केवल उन्हीं से शेयर करें जो आपको जानते हैं और आपसे सुनना चाहते हैं। कमाई या परिणाम का वादा न करें।",
+    ]),
+    T("referral", `8. How the ${referral}% referral commission works`, `8. ${referral}% रेफ़रल कमीशन कैसे काम करता है`, [
+      `When a customer's first paid purchase comes through your product link, you become that customer's HomeGenie and earn ${referral}% of the price before GST on that purchase and on their later eligible purchases.`,
+      "A link counts for 15 days from when the customer opened it. A customer may open links from several HomeGenies; the purchase decides. Once a customer has made that first purchase, a link opened later never replaces you.",
+      "Your own purchases through your own link do not count as referrals, and nobody who invited you receives part of your commission. You never see customers' names or contact details.",
+    ], [
+      `जब किसी ग्राहक की पहली भुगतान की गई खरीदारी आपके उत्पाद लिंक से होती है, तो आप उस ग्राहक की होम जीनी बन जाती हैं और उस खरीदारी व उसकी आगे की योग्य खरीदारी पर जीएसटी से पहले की कीमत का ${referral}% कमाती हैं।`,
+      "लिंक ग्राहक के खोलने के समय से 15 दिन तक गिना जाता है। ग्राहक कई होम जीनी के लिंक खोल सकता है; खरीदारी तय करती है। पहली खरीदारी के बाद बाद में खोला गया कोई लिंक आपकी जगह नहीं लेता।",
+      "अपने ही लिंक से अपनी खरीदारी रेफ़रल नहीं गिनी जाती, और आपको आमंत्रित करने वाले को आपके कमीशन का कोई हिस्सा नहीं मिलता। आपको ग्राहकों के नाम या संपर्क नहीं दिखते।",
+    ]),
+    T("tracking", "9. Tracking orders and earnings", "9. ऑर्डर और कमाई ट्रैक करना", [
+      "Orders shows every order you placed and its delivery status. On your home page, Share & Earn shows link visits, purchases through your links and the commission on them.",
+      "The Earnings tab in Share products shows your direct-purchase benefit and your referral commission separately, as pending, released and reversed.",
+    ], [
+      "'ऑर्डर' में आपके हर ऑर्डर और उसकी डिलीवरी स्थिति दिखती है। होम पेज पर 'शेयर करें और कमाएँ' में लिंक विज़िट, आपके लिंक से खरीदारी और उन पर कमीशन दिखता है।",
+      "'उत्पाद शेयर करें' के 'कमाई' टैब में आपका प्रत्यक्ष-खरीद लाभ और रेफ़रल कमीशन अलग-अलग, लंबित, जारी और वापस लिए गए के रूप में दिखते हैं।",
+    ]),
+    T("points", "10. How points work", "10. पॉइंट्स कैसे काम करते हैं", [
+      "Your benefit and commission are credited as HomeGenie Points. My points on your home page shows available, pending, released, reversed, used-for-rewards and withdrawn points, with the full history.",
+      "Pending points become available after delivery and the return window. You can use available points under the published withdrawal and reward rules.",
+    ], [
+      "आपका लाभ और कमीशन होम जीनी पॉइंट्स के रूप में जमा होता है। होम पेज पर 'मेरे पॉइंट्स' में उपलब्ध, लंबित, जारी, वापस लिए गए, रिवॉर्ड में उपयोग और निकाले गए पॉइंट्स पूरे इतिहास के साथ दिखते हैं।",
+      "लंबित पॉइंट्स डिलीवरी और वापसी अवधि के बाद उपलब्ध होते हैं। उपलब्ध पॉइंट्स का उपयोग प्रकाशित निकासी और रिवॉर्ड नियमों के अनुसार कर सकती हैं।",
+    ]),
+    T("badges", "11. Bronze, Silver and Gold milestones", "11. ब्रॉन्ज़, सिल्वर और गोल्ड उपलब्धियाँ", [
+      `Milestone levels follow the value (before GST) of paid purchases made through your own links this month${x.tiers ? `: ${x.tiers}` : ""}.`,
+      "They are recognition only: they do not change your commission rate, add points or depend on a team or on inviting anyone.",
+    ], [
+      `उपलब्धि स्तर इस माह आपके अपने लिंक से हुई भुगतान की गई खरीदारी के मूल्य (जीएसटी से पहले) पर आधारित हैं${x.tiers ? `: ${x.tiers}` : ""}।`,
+      "ये केवल मान्यता हैं: ये आपकी कमीशन दर नहीं बदलते, पॉइंट्स नहीं देते और किसी टीम या आमंत्रण पर निर्भर नहीं हैं।",
+    ]),
+    T("rewards", "12. Exploring and requesting rewards", "12. रिवॉर्ड देखना और माँगना", [
+      "Rewards shows the catalogue with the points each item needs. Items marked Planned explain the programme and cannot be requested yet.",
+      "When requests are open, you can ask for an available reward. Your points are set aside, our team reviews the request, and the points are used only when the reward is handed over; if it is not approved, they come back.",
+      "If there is no catalogue, nothing is promised.",
+    ], [
+      "'रिवॉर्ड' में सूची और हर आइटम के लिए आवश्यक पॉइंट्स दिखते हैं। 'योजना में' वाले आइटम कार्यक्रम समझाते हैं और अभी माँगे नहीं जा सकते।",
+      "अनुरोध खुलने पर आप उपलब्ध रिवॉर्ड माँग सकती हैं। आपके पॉइंट्स अलग रखे जाते हैं, हमारी टीम समीक्षा करती है, और रिवॉर्ड सौंपे जाने पर ही पॉइंट्स उपयोग होते हैं; स्वीकृत न होने पर वे लौट आते हैं।",
+      "यदि कोई सूची नहीं है, तो कुछ भी वादा नहीं है।",
+    ]),
+    T("tips", "13. Getting help", "13. सहायता पाना", [
+      "For any order, payment, delivery or account question, open the Support page. Our team replies there.",
+    ], [
+      "किसी भी ऑर्डर, भुगतान, डिलीवरी या खाते के प्रश्न के लिए सहायता पेज खोलें। हमारी टीम वहीं जवाब देती है।",
+    ]),
   ];
 }
 
@@ -110,19 +143,19 @@ export default function Learn() {
       }).catch(() => {});
     }
   }, [user?.role]);
-  const list = topics(lang, x);
+  const list = learnTopics(lang, x);
   const open = (hash || "").replace("#", "");
   const customer = user?.role === "customer";
   const hi = lang === "hi";
   return (
     <div className="mx-auto max-w-3xl space-y-5" data-testid="learn-page">
-      <PageHeader title={hi ? "सीखें" : "Learn"} subtitle={hi ? "सरल गाइड: खरीदारी, होम जीनी बनना, शेयर करना, कमीशन, पॉइंट्स और बैज।" : "Simple guides: shopping, becoming a HomeGenie, sharing, commission, points and badges."} icon={BookOpen} />
+      <PageHeader title={hi ? "सीखें" : "Learn"} subtitle={hi ? "13 सरल गाइड: खरीदारी, होम जीनी बनना, शेयर करना, लाभ और कमीशन, पॉइंट्स, उपलब्धियाँ और रिवॉर्ड।" : "13 simple guides: shopping, becoming a HomeGenie, sharing, benefit and commission, points, milestones and rewards."} icon={BookOpen} />
       {customer && <p className="hg-card p-4 text-sm text-muted2" data-testid="learn-customer-note">{hi ? "आपका ग्राहक खाता है। होम जीनी विषय केवल होम जीनी खातों पर लागू होते हैं।" : "You have a customer account. The HomeGenie topics apply only to HomeGenie accounts."}</p>}
       <nav aria-label={hi ? "विषय" : "Topics"} className="flex flex-wrap gap-2" data-testid="learn-toc">
         {list.map((tp) => <a key={tp.id} href={`#${tp.id}`} className="hg-tile rounded-full px-3 py-1.5 text-xs font-medium text-ink">{tp.t}</a>)}
       </nav>
       {list.map((tp) => (
-        <details key={tp.id} id={tp.id} open={!open || open === tp.id} className="hg-card group p-5" data-testid={`learn-${tp.id}`}>
+        <details key={tp.id} id={tp.id} open={open ? open === tp.id : tp.id === "welcome"} className="hg-card group p-5" data-testid={`learn-${tp.id}`}>
           <summary className="flex cursor-pointer list-none items-center justify-between gap-3 font-display text-lg font-semibold text-ink">
             <h2>{tp.t}</h2><ChevronDown size={18} aria-hidden className="shrink-0 transition-transform group-open:rotate-180" />
           </summary>
@@ -130,6 +163,7 @@ export default function Learn() {
             {tp.p.map((line, i) => <p key={i}>{line}</p>)}
             {tp.id === "activation" && user?.role === "distributor" && <div className="pt-2"><ActivationCard compact /></div>}
             {tp.id === "links" && user?.role === "distributor" && <Link to="/app/studio" className="inline-block pt-1 font-medium text-hg-violet dark:text-hg-lavender">{hi ? "उत्पाद शेयर करें खोलें" : "Open Share products"}</Link>}
+            {tp.id === "rewards" && user?.role === "distributor" && <Link to="/app/rewards" className="inline-block pt-1 font-medium text-hg-violet dark:text-hg-lavender">{hi ? "रिवॉर्ड खोलें" : "Open rewards"}</Link>}
             {tp.id === "tips" && <Link to="/legal/support" className="inline-block pt-1 font-medium text-hg-violet dark:text-hg-lavender">{hi ? "सहायता" : "Support"}</Link>}
           </div>
         </details>

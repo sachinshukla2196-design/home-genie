@@ -515,3 +515,19 @@ carrying a programme are included (they have remaining work).
 | F10 | Promotions, coupons, discounts | Not implemented | KNOWN_GAPS "promotional pricing" · P3 |
 | F11 | Shipping charges / PIN serviceability | Not implemented | · P2 |
 | I9 | Shipping charges / serviceability | Not implemented | F11 · P2 |
+
+## Commission correction & alignment (2026-12-10, later, uncommitted)
+
+Architecture: [HOME_GENIES_COMMISSION_CORRECTION_AND_MARKETPLACE_ALIGNMENT.md](HOME_GENIES_COMMISSION_CORRECTION_AND_MARKETPLACE_ALIGNMENT.md).
+
+| ID | Item | Type | Blocked by |
+|---|---|---|---|
+| CC-R1 | Confirm the attribution and cutover interpretations OD-ATTR-01 … 05 before release | Owner decision | Owner |
+| CC-R2 | Reward redemption in production: tax (194R), fulfilment and delivery process, real catalogue and points prices | Owner + tax adviser | OD-ALIGN-06 |
+| CC-R3 | Coupon / vendor-discount checkout: funding, vendor settlement, GST and partial refunds | Owner + tax adviser | OD-P08-02 |
+| CC-R4 | Customer → HomeGenie conversion flow. Today the account type is chosen at registration. | Product + Dev | OD-ALIGN-04 |
+| CC-R5 | Legacy pending team commission: release, cancel or keep held | Owner decision | OD-ALIGN-03 |
+| CC-R6 | Milestone labels and thresholds; confirm they are recognition only | Owner decision | OD-ALIGN-07 |
+| CC-R7 | Replace the demo illustrations with real, licensed product photography before any live listing. The demo GST uses the form default of 5 %; real rates come from vendors and the tax adviser. | Content | — |
+| CC-R8 | Staging run of the index step and a full manual pass of the HomeGenie panel on real devices (low-end Android, Hindi) | Verification | Staging access |
+| CC-R9 | Optional: exclude `public/demo/` from production builds | Dev | — |

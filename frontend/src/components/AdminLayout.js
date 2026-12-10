@@ -3,7 +3,7 @@ import { Link, useLocation, Outlet } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
   LayoutDashboard, Users, Package, ShoppingCart, Banknote,
-  FileBarChart, Settings, ScrollText, LogOut, ShieldCheck, Store, Handshake, Award, UserCheck, Inbox, UserCog, Briefcase, PackageCheck, Megaphone, Scale, BadgePercent,
+  FileBarChart, Settings, ScrollText, LogOut, ShieldCheck, Store, Handshake, Award, UserCheck, Inbox, UserCog, Briefcase, PackageCheck, Megaphone, Scale, BadgePercent, Gift,
 } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
@@ -25,6 +25,8 @@ const NAV = [
   { to: "/admin/catalogue", icon: PackageCheck, key: "nav.catalogue" },
   { to: "/admin/merchandising", icon: Megaphone, key: "nav.merch" },
   { to: "/admin/marketing", icon: BadgePercent, key: "nav.marketing" },
+  { to: "/admin/vendor-promotions", icon: Handshake, key: "nav.vendorPromotions", roles: ["super_admin", "accounts_admin", "admin"] },   // the server enforces this too
+  { to: "/admin/rewards", icon: Gift, key: "nav.rewardsAdmin" },
   { to: "/admin/vendors", icon: Store, key: "av.title" },
   { to: "/admin/vendor-applications", icon: Inbox, key: "nav.vendorApplications", roles: ["super_admin", "admin", "support_admin"] },   // the server enforces this too
   { to: "/admin/agreements", icon: Handshake, key: "aa.nav" },

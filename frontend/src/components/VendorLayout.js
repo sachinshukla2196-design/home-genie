@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { Link, Navigate, useLocation, Outlet } from "react-router-dom";
 import { MotionConfig, motion } from "framer-motion";
 import {
-  LayoutDashboard, Package, ClipboardList, Store, LogOut, Bell, Boxes, Truck, BarChart3, Landmark, Banknote, LifeBuoy, ShieldCheck, Menu, FileBarChart, TrendingUp, Users, FileText,
+  LayoutDashboard, Package, ClipboardList, Store, LogOut, Bell, Boxes, Truck, BarChart3, Landmark, Banknote, LifeBuoy, ShieldCheck, Menu, FileBarChart, TrendingUp, Users, FileText, Handshake,
 } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
@@ -30,6 +30,7 @@ export const NAV_GROUPS = [
   { key: "vx.nav.g.growth", items: [
     { to: "/vendor/reports", icon: FileBarChart, key: "vx.nav.report", id: "report" },
     { to: "/vendor/advancement", icon: TrendingUp, key: "vx.nav.advancement", id: "advancement" },
+    { to: "/vendor/promotions", icon: Handshake, key: "vx.nav.promotions", id: "promotions" },
     { to: "/vendor/analytics", icon: BarChart3, key: "vx.nav.analytics", id: "analytics" },
   ] },
   { key: "vx.nav.g.finance", items: [
@@ -47,7 +48,7 @@ export const NAV_GROUPS = [
 const BOTTOM = ["dashboard", "orders", "products", "earnings"];
 // Which backend permission each area needs (vendor_staff.RULES): null = everyone on the team, "owner" = the owner only.
 const NAV_PERMISSION = { dashboard: "reports.read", notifications: null, products: "products.read", inventory: "inventory.read",
-  orders: "orders.read", shipping: "orders.read", report: "reports.read", analytics: "reports.read", advancement: "owner",
+  orders: "orders.read", shipping: "orders.read", report: "reports.read", analytics: "reports.read", advancement: "owner", promotions: "owner",
   earnings: "finance.read", terms: "finance.read", cod: "finance.read", profile: "owner", staff: "owner", support: "owner", security: null };
 
 const VendorCtx = createContext(null);

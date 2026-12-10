@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import QRCode from "qrcode";
 import { BookOpen, Copy, Facebook, Instagram, Link2, Loader2, Lock, Megaphone, MessageCircle, QrCode, Search, Share2, UserPlus } from "lucide-react";
@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PageHeader, SectionCard } from "@/components/PageHeader";
 import { useAuth } from "@/context/AuthContext";
+import { useI18n } from "@/context/I18nContext";
 import { API, apiError } from "@/lib/api";
 import { trackedLinkUrl } from "@/lib/sellerRef";
 import { shareTargets } from "@/lib/campaignRef";
@@ -22,9 +23,13 @@ const BTN = "hg-tile inline-flex items-center gap-2 rounded-full px-4 py-2.5 tex
 /** Programme 08 (Workstream B): the HomeGenie product-sharing and earnings panel. Product links only - the registration (invite)
  *  link is a separate page and earns nothing. Share buttons open the platform; we never say a post was shared unless the device
  *  reports it. Earnings come only from the commission engine. */
+const TABS = ["products", "links", "promotions", "earnings"];
+
 export default function Studio() {
   const { user } = useAuth();
-  const [tab, setTab] = useState("products");
+  const { t } = useI18n();
+  const [params] = useSearchParams();
+  const [tab, setTab] = useState(TABS.includes(params.get("tab")) ? params.get("tab") : "products");
   const [share, setShare] = useState(null);       // {name, url}
   const [links, setLinks] = useState(null);
   const loadLinks = useCallback(() => API.get("/homegenie/links").then(({ data }) => setLinks(data)).catch((e) => toast.error(apiError(e))), []);
@@ -33,26 +38,26 @@ export default function Studio() {
 
   return (
     <div className="space-y-5" data-testid="studio-page">
-      <PageHeader title="Share products" subtitle="Share products you like. You earn only on paid orders placed within 15 days of a customer first opening your link." icon={Share2} />
+      <PageHeader title={t("st.title")} subtitle={t("st.sub")} icon={Share2} />
       {!active && (
         <div className="space-y-3">
           <div className="hg-card flex items-center gap-3 p-4 text-sm text-ink ring-1 ring-hg-gold/30" data-testid="studio-locked">
             <Lock size={17} className="shrink-0 text-hg-gold" />
-            Your HomeGenie account is not active yet. You can browse the products; your links can be created once your account is active.
+            {t("st.locked")}
           </div>
           <ActivationCard compact />
         </div>
       )}
       <InviteCard />
       <Link to="/app/learn" className="hg-card flex items-center gap-3 p-4 text-sm font-medium text-ink hover:ring-1 hover:ring-hg-gold/40" data-testid="studio-learn-link">
-        <BookOpen size={18} className="shrink-0 text-hg-gold" /> New here? Learn how sharing, commission, points and badges work.
+        <BookOpen size={18} className="shrink-0 text-hg-gold" /> {t("st.learn")}
       </Link>
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
-          <TabsTrigger value="products" data-testid="studio-tab-products">Products</TabsTrigger>
-          <TabsTrigger value="links" data-testid="studio-tab-links">My links</TabsTrigger>
-          <TabsTrigger value="promotions" data-testid="studio-tab-promotions">Promotions</TabsTrigger>
-          <TabsTrigger value="earnings" data-testid="studio-tab-earnings">Earnings</TabsTrigger>
+          <TabsTrigger value="products" data-testid="studio-tab-products">{t("st.tab.products")}</TabsTrigger>
+          <TabsTrigger value="links" data-testid="studio-tab-links">{t("st.tab.links")}</TabsTrigger>
+          <TabsTrigger value="promotions" data-testid="studio-tab-promotions">{t("st.tab.promotions")}</TabsTrigger>
+          <TabsTrigger value="earnings" data-testid="studio-tab-earnings">{t("st.tab.earnings")}</TabsTrigger>
         </TabsList>
         <TabsContent value="products"><Catalogue onShare={setShare} onLinked={loadLinks} /></TabsContent>
         <TabsContent value="links"><MyLinks data={links} onShare={setShare} /></TabsContent>
@@ -65,16 +70,17 @@ export default function Studio() {
 }
 
 function InviteCard() {
+  const { t } = useI18n();
   return (
     <div className="hg-card flex flex-wrap items-center justify-between gap-3 p-4" data-testid="studio-invite-card">
       <div className="flex min-w-0 items-start gap-3">
         <UserPlus size={18} className="mt-0.5 shrink-0 text-hg-gold" />
         <div className="min-w-0 text-sm text-ink">
-          <div className="font-semibold">Invitation link (registration)</div>
-          <div className="text-muted2">A separate link for inviting someone to register. Invitations earn nothing; only product sales do.</div>
+          <div className="font-semibold">{t("st.invite.t")}</div>
+          <div className="text-muted2">{t("st.invite.d")}</div>
         </div>
       </div>
-      <Link to="/app/referral" className={BTN} data-testid="studio-invite-link">Open invitation link</Link>
+      <Link to="/app/referral" className={BTN} data-testid="studio-invite-link">{t("st.invite.open")}</Link>
     </div>
   );
 }
@@ -215,35 +221,36 @@ function Promotions({ onShare, distributorId }) {
   );
 }
 
-const STATUS_HELP = [
-  ["Pending", "The customer has paid. The commission waits until the order is delivered and the return window has ended, so it can still change."],
-  ["Released", "Moved to your available points (1 point = ₹1). You can ask to withdraw them under the withdrawal rules."],
-  ["Reversed", "Taken back, fully or partly, because the order was refunded or cancelled."],
-];
-
 function Earnings({ policy }) {
+  const { t } = useI18n();
   const [d, setD] = useState(null);
   useEffect(() => { API.get("/homegenie/earnings").then(({ data }) => setD(data)).catch((e) => toast.error(apiError(e))); }, []);
   if (!d) return <Loader2 className="mt-4 animate-spin text-muted2" />;
+  const pts = (paise) => t("hgp.pts", { n: Math.floor(Number(paise || 0) / (d.point_value_paise || 100)).toLocaleString("en-IN") });
   const row = (title, b, id) => (
     <SectionCard title={title} testid={id}>
       <dl className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
-        <Stat label="Orders" value={b.orders} /><Stat label="Pending" value={rs(b.pending_paise)} />
-        <Stat label="Released" value={rs(b.released_paise)} /><Stat label="Reversed" value={rs(b.reversed_paise)} />
+        <Stat label={t("hgp.orders")} value={b.orders} /><Stat label={t("hgp.pending")} value={pts(b.pending_paise)} />
+        <Stat label={t("hgp.released")} value={pts(b.released_paise)} /><Stat label={t("hgp.reversed")} value={pts(b.reversed_paise)} />
       </dl>
     </SectionCard>
   );
+  const e = d.earlier_rules;
+  const hasEarlier = e && (e.orders || e.pending_paise || e.released_paise || e.reversed_paise || e.held_paise);
   return (
     <div className="mt-3 space-y-4">
-      {row("Sales through your product links", d.via_tracked_links, "studio-earn-links")}
-      {row("All your direct sales", d.all_direct, "studio-earn-all")}
-      <p className="text-xs text-muted2">{d.explanation}</p>
+      {row(t("st.earn.benefit"), d.purchase_benefit, "studio-earn-benefit")}
+      {row(t("st.earn.referral"), d.referral, "studio-earn-referral")}
+      {row(t("st.earn.tracked"), d.via_tracked_links, "studio-earn-links")}
+      {hasEarlier ? row(t("st.earn.earlier"), e, "studio-earn-earlier") : null}
       {policy && <p className="text-xs text-muted2">{policy.text}</p>}
-      <SectionCard title="What the amounts mean" testid="studio-earn-help">
+      <SectionCard title={t("st.earn.help")} testid="studio-earn-help">
         <dl className="space-y-2 text-sm">
-          {STATUS_HELP.map(([k, v]) => <div key={k}><dt className="font-semibold text-ink">{k}</dt><dd className="text-muted2">{v}</dd></div>)}
+          {[["hgp.pending", "st.earn.pendingD"], ["hgp.released", "st.earn.releasedD"], ["hgp.reversed", "st.earn.reversedD"]].map(([k, v]) => (
+            <div key={k}><dt className="font-semibold text-ink">{t(k)}</dt><dd className="text-muted2">{t(v)}</dd></div>
+          ))}
         </dl>
-        <p className="mt-3 text-xs text-muted2">Your own purchases never earn commission, and there is no team or downline commission. Customer names and contact details are never shown here.</p>
+        <p className="mt-3 text-xs text-muted2">{t("st.earn.foot")}</p>
       </SectionCard>
     </div>
   );

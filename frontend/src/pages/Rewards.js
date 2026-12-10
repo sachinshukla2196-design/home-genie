@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
-import { Trophy, Crown, Medal, Star, Banknote, Share2, History, ChevronRight, Sparkles, Gift } from "lucide-react";
+import { Trophy, Crown, Medal, Star, Banknote, Share2, History, ChevronRight, Sparkles } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Stagger, StaggerItem, CountUp, ProgressBar, pressable } from "@/components/motion";
 import { useI18n } from "@/context/I18nContext";
 import { API } from "@/lib/api";
 import { JourneyCard } from "@/components/JourneyCard";
+import { RewardsCatalogue } from "@/components/RewardsCatalogue";
 
 const inr = (v) => `₹${Number(v || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 const num = (v) => Number(v || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 });
@@ -126,13 +127,8 @@ export default function Rewards() {
         )}
       </StaggerItem>
 
-      {/* No reward catalogue exists yet: nothing is promised, no illustrative item or points value is shown (work order 2026-12-10) */}
-      <StaggerItem>
-        <section className="hg-card p-5" aria-labelledby="rw-catalog-title" data-testid="rewards-catalog-notice">
-          <h2 id="rw-catalog-title" className="flex items-center gap-2 font-display text-lg font-semibold text-ink"><Gift size={18} className="text-hg-gold" /> {t("rw.catalog.t")}</h2>
-          <p className="mt-1.5 text-sm text-muted2">{t("rw.catalog.d")}</p>
-        </section>
-      </StaggerItem>
+      {/* Reward catalogue and requests from the server (backend/rewards.py); an empty catalogue promises nothing */}
+      <StaggerItem><RewardsCatalogue /></StaggerItem>
       <StaggerItem>
         <Banner testid="rewards-withdraw" onClick={() => navigate("/app/withdrawals")} className="hg-orange" icon={Banknote}
           eyebrow={t("nav.withdrawals")} title={t("rewards.withdrawTitle")} sub={`${num(available)} ${t("rewards.withdrawSub")}`} />

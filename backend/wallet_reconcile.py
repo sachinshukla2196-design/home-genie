@@ -29,9 +29,11 @@ def expected_aggregates(rows: list) -> dict:
     pending_credit = total(lambda r: r.get("status") == "PENDING")
     pending_cancelled = total(lambda r: r.get("type") == "COMMISSION_CLAWBACK" and r.get("status") == "INFO")
     debited = total(lambda r: r.get("status") == "DEBITED" and r.get("direction") == "debit")
-    held = total(lambda r: r.get("type") == "WITHDRAWAL" and r.get("status") == "HELD")
-    paid = total(lambda r: r.get("type") == "WITHDRAWAL" and r.get("status") == "PAID")
-    rejected = total(lambda r: r.get("type") == "WITHDRAWAL" and r.get("status") == "REJECTED")
+    # a reward redemption holds points exactly like a withdrawal: HELD (requested), PAID (points used), REJECTED (returned)
+    holds = ("WITHDRAWAL", "REWARD_REDEMPTION")
+    held = total(lambda r: r.get("type") in holds and r.get("status") == "HELD")
+    paid = total(lambda r: r.get("type") in holds and r.get("status") == "PAID")
+    rejected = total(lambda r: r.get("type") in holds and r.get("status") == "REJECTED")
 
     total_earned = credited + released - clawback_released
     total_withdrawn = debited + paid

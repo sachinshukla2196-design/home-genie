@@ -119,3 +119,34 @@ cancelled order — detected by reconciliation), VG-07 (production behaviour nev
   checkout stays disabled. A campaign can be opened to HomeGenie sharing only after it is published, by super_admin / admin with a reason.
 - **Verify after deploy:** as a non-active HomeGenie open `/app/dashboard` (activation card), add ₹2,500+ to the cart (note says the order
   is large enough), open `/app/learn`; as an active HomeGenie open `/app/studio` → Promotions; Dashboard shows no team tile.
+
+## Commission correction work order (2026-12-10, later, uncommitted; applies once released)
+
+Nothing here has been run against staging or production.
+
+1. **New collections.** These are created on first write, and no data migration is needed:
+   - `attribution_candidates`
+   - `referral_winners`
+   - `reward_items`
+   - `reward_redemptions`
+   - `vendor_promotion_proposals`
+2. **New indexes.** They are applied by the same `db_indexes.apply()` step as the other indexes. The non-unique ones are
+   additive; the unique ones are on new, empty collections. The full list is in [HOME_GENIES_COMMISSION_CORRECTION_AND_MARKETPLACE_ALIGNMENT.md](HOME_GENIES_COMMISSION_CORRECTION_AND_MARKETPLACE_ALIGNMENT.md) §8.
+
+   Run the index step on staging first. Confirm that `money_guard` reports every area OK, including `attribution`, `marketing` and
+   `wallet`.
+3. **Commission model v2 starts with the first order placed after release.** Orders placed earlier keep v1 (OD-ATTR-04). Before
+   release, confirm OD-ATTR-01 … 05 with the owner.
+4. **Settings.**
+   - `rewards_redemption_enabled` defaults to OFF. Leave it OFF in production until OD-ALIGN-06 (tax on rewards, fulfilment) is
+     decided.
+   - Coupon checkout stays disabled (a code constant).
+5. **The demo catalogue is never deployed.** `scripts/demo_environment.py` refuses anything except `127.0.0.1:27018` with a
+   `*_demo_test` database. The images in `frontend/public/demo/` are shipped with the frontend build, but only demo products
+   reference them.
+
+   Optional: exclude `public/demo/` from the production build. It is about 328 KB.
+6. **Rollback.** Redeploy the previous build. The new collections and indexes are harmless to the old code.
+
+   Any v2 commission rows already credited stay valid records. Do not delete them, and reconcile them with
+   `wallet_reconcile`.

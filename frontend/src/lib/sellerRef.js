@@ -1,13 +1,16 @@
 /**
- * HomeGenie sales attribution (OD-P08-01: the FIRST valid HomeGenie link wins, for 15 days from when it was opened).
+ * HomeGenie sales attribution (founder decision FOUNDER-2026-12-10-ATTRIBUTION: the purchase winner).
  *
  * Two kinds of share link can start a referral in this browser:
  *   - a tracked product link  /s/<10-character code>  (opened by pages/ShareLanding.js), and
  *   - a legacy link           /app/products/<id>?ref=HG000123  (or /?ref=HG000123 for the shop).
  * When one is opened the server checks it (an active HomeGenie who is not the visitor) and returns a SIGNED referral token that
- * records, by the server's clock, when it was opened. This browser keeps only the FIRST token until its 15 days are over: a later
- * link, from anyone, never replaces it here (the server enforces the same rule on the account). The token is offered to the
- * server at sign-in and with each order; once saved to the account it also works on other devices, and the window never moves.
+ * records, by the server's clock, when it was opened. Each opened link counts for 15 days from its own opening; a later link
+ * never resets an earlier one. This browser keeps the MOST RECENT valid token and offers it to the server at sign-in and with
+ * each order; the server records every opening on the account.
+ *
+ * The server decides who earns: the HomeGenie whose valid link led to the customer's FIRST paid eligible purchase becomes that
+ * customer's referral winner, and stays the winner for later purchases. Links opened after that never replace the winner.
  *
  * Rules that keep attribution honest:
  *  - a bare code is never sent (the server ignores codes without a signed time);
@@ -31,18 +34,18 @@ function read() {
   } catch { return null; }
 }
 
-/** Keep a referral token the server just issued, unless this browser already holds one that is still valid (first wins). */
+/** Keep a referral token the server just issued (the most recent valid link replaces the one held here; the server keeps
+ *  every opening and decides the winner). */
 export function holdReferral(referral) {
   try {
     if (!referral?.token || !(referral.expires_ms > Date.now())) return false;
-    if (read()) return false;
     localStorage.setItem(KEY, JSON.stringify({ kind: "token", token: referral.token, exp: referral.expires_ms }));
     return true;
   } catch { return false; /* storage unavailable: the referral is simply not remembered */ }
 }
 
-/** Offer the held token to the account (signed-in users only). The server keeps the first valid referral and never moves its
- *  window; whatever it answers, this browser then forgets the token (a network error keeps it for the next try). */
+/** Offer the held token to the account (signed-in users only). The server records the opening with its own 15-day window;
+ *  whatever it answers, this browser then forgets the token (a network error keeps it for the next try). */
 export async function claimHeldReferral() {
   const held = read();
   if (!held || !localStorage.getItem("anj_token")) return null;
@@ -53,13 +56,13 @@ export async function claimHeldReferral() {
   } catch { return null; }
 }
 
-/** A legacy ?ref=HG... link: ask the server for a referral token (only if this browser holds none). */
+/** A legacy ?ref=HG... link: ask the server for a referral token. */
 export function captureSellerRef(search, pathname) {
   try {
     const path = pathname ?? window.location.pathname;
     if (path.startsWith("/register")) return;
     const ref = (new URLSearchParams(search ?? window.location.search).get("ref") || "").trim().toUpperCase();
-    if (!ID_RE.test(ref) || read() || pending.has(ref)) return;
+    if (!ID_RE.test(ref) || pending.has(ref)) return;
     pending.add(ref);
     API.post("/marketing/ref-visit", { ref })
       .then(({ data }) => { if (holdReferral(data?.referral)) claimHeldReferral(); })

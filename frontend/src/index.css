@@ -317,8 +317,9 @@ html:not(.dark) .text-hg-violet { color: #5C3A26; }
 
 /* On phones the header carries the page title (app style), so hide each page's own h1. */
 @media (max-width: 1023px) {
-    .hg-main h1 { display: none; }
+    .hg-main h1:not(.hg-keep-h1) { display: none; }
 }
+/* ...except where the header cannot carry it: a product page's header says "Shop", so the product name stays visible. */
 
 /* ---------------- Motion ---------------- */
 @keyframes hg-sheen { 0% { transform: translateX(-120%) skewX(-18deg); } 60%, 100% { transform: translateX(260%) skewX(-18deg); } }

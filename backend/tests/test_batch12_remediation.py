@@ -424,8 +424,10 @@ def test_cod_cash_and_commission_exclude_goods_a_vendor_rejected(c):
     o = _get(c, o["id"])
     assert o["payment_status"] == "paid" and o["commission_base_paise"] == line_a["taxable_paise"]
     comm = _run(c, lambda: db.commissions.find({"order_id": o["id"]}, {"_id": 0}).to_list(10))
-    direct = next(x for x in comm if x["type"] == "COMMISSION_DIRECT")
-    assert direct["amount_paise"] == round(line_a["taxable_paise"] * 30 / 100)
+    # model v2: the buying HomeGenie's 30 % benefit and the link owner's 10 % - both on vendor A's goods only, never B's rejected line
+    assert sorted((x["type"], x["user_id"], x["amount_paise"]) for x in comm) == sorted([
+        ("HG_PURCHASE_BENEFIT", S["member"]["id"], round(line_a["taxable_paise"] * 30 / 100)),
+        ("HG_LINK_COMMISSION", S["cust"]["id"], round(line_a["taxable_paise"] * 10 / 100))])
     assert _ledger_net(c, "B", o["id"])[0] == 0                          # nothing for the vendor that supplied nothing
 
 

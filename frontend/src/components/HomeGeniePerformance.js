@@ -76,8 +76,10 @@ export function HomeGeniePerformance() {
             </SectionCard>
             <SectionCard title="Commission and withdrawals" icon={PiggyBank} className="min-w-0">
               <dl className="space-y-1.5 text-sm">
-                {[["Direct", m.commission_by_type.COMMISSION_DIRECT], ["Referral", m.commission_by_type.COMMISSION_REFERRAL], ["Team", m.commission_by_type.COMMISSION_TEAM]].map(([k, v]) => (
-                  <div key={k} className="flex justify-between"><dt className="text-muted2">{k}</dt><dd className="tabular-nums">{rupees(v)}</dd></div>))}
+                {[["Direct-purchase benefit (own purchases)", m.commission_by_type.HG_PURCHASE_BENEFIT], ["Referral commission (link sales)", m.commission_by_type.HG_LINK_COMMISSION],
+                  ["Earlier rule: direct sale", m.commission_by_type.COMMISSION_DIRECT], ["Earlier rule: inviter referral", m.commission_by_type.COMMISSION_REFERRAL],
+                  ["Earlier rule: team (retired)", m.commission_by_type.COMMISSION_TEAM]].filter(([k, v], i) => i < 2 || v).map(([k, v]) => (
+                  <div key={k} className="flex justify-between"><dt className="text-muted2">{k}</dt><dd className="tabular-nums">{rupees(v || 0)}</dd></div>))}
                 <div className="flex justify-between border-t border-brand-50 pt-1.5"><dt className="text-muted2">Withdrawals paid</dt><dd className="tabular-nums">{rupees(m.withdrawals_paid_paise)} ({m.withdrawals_paid})</dd></div>
                 <div className="flex justify-between"><dt className="text-muted2">Withdrawals pending</dt><dd className="tabular-nums">{rupees(m.withdrawals_pending_paise)}</dd></div>
               </dl>
@@ -95,7 +97,7 @@ export function HomeGeniePerformance() {
             <ul className="divide-y divide-brand-50">
               {orders.items.map((o) => (
                 <li key={o.order_number} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm">
-                  <span className="min-w-0"><span className="font-mono font-medium text-ink">{o.order_number}</span> <span className="text-xs text-muted2">· {o.customer || "Customer"} · {(o.created_at || "").slice(0, 10)} · {o.lines} item line(s){o.vendors > 1 ? `, ${o.vendors} sellers` : ""}</span></span>
+                  <span className="min-w-0"><span className="font-mono font-medium text-ink">{o.order_number}</span> <span className="text-xs text-muted2">· {(o.created_at || "").slice(0, 10)} · {o.lines} item line(s){o.vendors > 1 ? `, ${o.vendors} sellers` : ""}</span></span>
                   <span className="flex items-center gap-3"><span className="rounded-full bg-brand-50 px-2.5 py-0.5 text-[11px] font-semibold text-ink">{STATE[o.state] || o.state}</span>
                     <span className="tabular-nums">{rupees(o.goods_paise - o.refunded_paise)}</span>
                     {o.commission && <span className="text-xs text-muted2">you: {rupees(o.commission.net_paise)}</span>}</span>

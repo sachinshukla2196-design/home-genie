@@ -250,6 +250,7 @@ DEFAULT_SETTINGS = {
     "commission_direct_pct": 30.0,
     "commission_referral_pct": 10.0,
     "commission_team_pct": 0.0,          # retired 2026-12-10: never read by the commission engine
+    "rewards_redemption_enabled": False,  # work order 2026-12-10: off until the owner / tax adviser decide (rewards.py)
     # HomeGenie Points
     "return_window_days": 7,
     "point_value": 1.0,

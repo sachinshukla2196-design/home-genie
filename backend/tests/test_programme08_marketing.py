@@ -157,7 +157,10 @@ def _link(c, who="hg", pid=None):
 
 
 def _reset_attr(c, *keys):
-    _run(c, lambda: db.customer_attributions.delete_many({"customer_id": {"$in": [S[k]["id"] for k in keys]}}))
+    ids = [S[k]["id"] for k in keys]
+    _run(c, lambda: db.customer_attributions.delete_many({"customer_id": {"$in": ids}}))
+    _run(c, lambda: db.attribution_candidates.delete_many({"customer_id": {"$in": ids}}))
+    _run(c, lambda: db.referral_winners.delete_many({"_id": {"$in": ids}}))
 
 
 def _visit(c, code, who=None):
@@ -181,6 +184,32 @@ def _claim(c, who, token):
 
 def _records(c, who):
     return _run(c, lambda: db.customer_attributions.find({"customer_id": S[who]["id"]}, {"_id": 0}).to_list(None))
+
+
+def _openings(c, who):
+    """The link openings recorded on the customer's account (purchase-winner rule)."""
+    return _run(c, lambda: db.attribution_candidates.find({"customer_id": S[who]["id"]}, {"_id": 0}).to_list(None))
+
+
+def _winner(c, who):
+    return _run(c, lambda: db.referral_winners.find_one({"_id": S[who]["id"]}, {"_id": 0}))
+
+
+def _pay_all(c, orders):
+    """Pay several orders at the same moment (one event loop, concurrent payment processing)."""
+    sids = []
+    for o in orders:
+        sid = "cs_" + o["id"][:12]
+        sids.append(sid)
+        _run(c, lambda: db.payment_transactions.insert_one({"id": new_id(), "session_id": sid, "order_id": o["id"], "user_id": o["user_id"],
+                                                            "amount": o["total"], "status": "initiated", "payment_status": "pending",
+                                                            "created_at": now_iso()}))
+
+    async def go():
+        import asyncio
+        await asyncio.gather(*[shop_routes._process_paid_order(sid) for sid in sids])
+    _run(c, go)
+    return [_get(c, o["id"]) for o in orders]
 
 
 T0 = datetime(2026, 12, 31, 18, 30, 0, tzinfo=timezone.utc)        # midnight in India: the window is 15 x 24 h whatever the zone
@@ -612,7 +641,7 @@ def test_links_idempotent_and_concurrent(c):
     assert r.status_code == 404
     cat = c.get("/api/homegenie/catalogue", headers=_hdr("hg2")).json()
     row = next(i for i in cat["items"] if i["id"] == S["pB"])
-    assert row["link"]["code"] == codes[0] and row["earning_estimate_paise"] == 6000 and cat["can_share"] is True
+    assert row["link"]["code"] == codes[0] and row["earning_estimate_paise"] == 2000 and cat["can_share"] is True   # 10 % of 200.00 pre-GST
 
 
 def test_visit_tracking_privacy_and_self_visits(c):
@@ -632,14 +661,14 @@ def test_visit_tracking_privacy_and_self_visits(c):
     assert c.post("/api/marketing/visit/bad", json={}).json()["valid"] is False
 
 
-# ================================================================================== attribution: OD-P08-01 (first valid, 15 days)
-def test_rule_in_force_is_first_valid_for_15_days(c):
+# ============================================================ attribution: purchase winner (founder 2026-12-10, replaces OD-P08-01)
+def test_rule_in_force_is_the_purchase_winner_with_15_day_link_windows(c):
     a = c.get("/api/admin/marketing/attribution", headers=_hdr("support")).json()
-    assert a["policy"] == {"model": "first_valid", "window_days": 15, "decision": homegenie_sharing.DECISION}
-    assert "OD-P08-01" in a["change_note"]
+    assert a["policy"] == {"model": "purchase_winner", "window_days": 15, "decision": homegenie_sharing.DECISION}
+    assert "OD-P08-01" in a["change_note"] and "founder" in a["change_note"]
     text = c.get("/api/homegenie/links", headers=_hdr("hg")).json()["policy"]["text"]
-    assert "first HomeGenie link" in text and "15 days" in text
-    for stale in ("30 days", "most recent", "replaces yours", "one order"):
+    assert "FIRST paid purchase" in text and "15 days" in text and "never replaces the winner" in text
+    for stale in ("30 days", "first HomeGenie link", "one order", "first link opened"):
         assert stale not in text
     assert homegenie_sharing.ATTRIBUTION_WINDOW == timedelta(days=15)
 
@@ -662,25 +691,29 @@ def test_tokens_are_signed_and_bare_codes_never_attribute(c):
     assert _records(c, "cust2") == []
 
 
-def test_first_valid_wins_persists_on_sign_in_and_across_devices(c):
+def test_the_first_paid_purchase_through_a_link_decides_the_winner_on_any_device(c):
     _reset_attr(c, "cust5")
-    a, b = _tok(c, "hg", S["pA"]), _tok(c, "hg2", S["pA"])
+    a, b = _tok(c, "hg", S["pA"]), _tok(c, "hg2", S["pA"])                 # hg's link opened first, then hg2's
     first = _claim(c, "cust5", a)
-    assert first["status"] == "recorded"
-    assert _claim(c, "cust5", b)["status"] == "kept_existing"              # a later link never replaces it
-    assert _claim(c, "cust5", a)["status"] == "kept_existing"              # a retry changes nothing
-    # another device: no token, or another HomeGenie's newer token - the first valid HomeGenie keeps it
+    assert first["status"] == "recorded" and set(first) == {"status", "counts_until"}   # no HomeGenie identity in the answer
+    assert _claim(c, "cust5", b)["status"] == "recorded"                    # every valid opening is recorded
+    assert _claim(c, "cust5", a)["status"] == "already_recorded"            # a retry changes nothing
+    assert _winner(c, "cust5") is None                                       # opening links awards nobody
+    # another device, no token: the purchase is made through the most recently opened link that still counts (hg2's)
     o1 = _order(c, "cust5", pid=S["pB"])
-    o2 = _order(c, "cust5", pid=S["pC"], attribution_token=b)
-    assert o1["seller_user_id"] == o2["seller_user_id"] == S["hg"]["id"]
-    recs = _records(c, "cust5")
-    assert len(recs) == 1 and recs[0]["hg_user_id"] == S["hg"]["id"] and recs[0]["via"] == "login"
-    assert recs[0]["order_ids"] == [o1["id"], o2["id"]]                     # repeat purchases in the window count
-    assert o2["marketing"]["attribution_id"] == recs[0]["id"] and o2["marketing"]["holds_until"] == first["holds_until"]
-    # cross-product: the link was for product A; orders for B and C are attributed and listed under that link
-    assert o1["marketing"]["product_id"] == S["pA"] and o1["items"][0]["product_id"] == S["pB"]
-    # the HomeGenie never learns who the customer is, and the customer never learns who the HomeGenie is
-    assert set(first) == {"status", "holds_until"}
+    assert o1["seller_user_id"] == S["hg2"]["id"] and o1["marketing"]["basis"] == "candidate"
+    assert o1["marketing"]["product_id"] == S["pA"] and o1["items"][0]["product_id"] == S["pB"]   # cross-product purchase counts
+    assert _winner(c, "cust5") is None                                       # placing an order decides nothing until it is paid
+    _pay(c, o1)
+    w = _winner(c, "cust5")
+    assert w["hg_user_id"] == S["hg2"]["id"] and w["order_id"] == o1["id"]
+    # afterwards a link from another HomeGenie never replaces the winner, on the order or at sign-in
+    assert _claim(c, "cust5", _tok(c, "hg", S["pC"]))["status"] == "has_winner"
+    o2 = _order(c, "cust5", pid=S["pC"], attribution_token=a)
+    assert o2["seller_user_id"] == S["hg2"]["id"] and o2["marketing"]["basis"] == "winner"
+    ops = _openings(c, "cust5")
+    assert len(ops) == 2 and {x["hg_user_id"] for x in ops} == {S["hg"]["id"], S["hg2"]["id"]} and {x["via"] for x in ops} == {"login"}
+    assert next(x for x in ops if x["hg_user_id"] == S["hg2"]["id"])["order_ids"] == [o1["id"]]
 
 
 def test_window_is_exactly_15_days_from_the_click_and_never_moves(c):
@@ -690,56 +723,65 @@ def test_window_is_exactly_15_days_from_the_click_and_never_moves(c):
     token = _visit(c, code)["referral"]["token"]
     CLOCK["now"] = T0 + timedelta(days=10)                                  # signs in 10 days later
     r = _claim(c, "cust6", token)
-    assert r == {"status": "recorded", "holds_until": "2027-01-15T18:30:00.000000+00:00"}   # click + 15 days, not sign-in + 15
-    rec = _records(c, "cust6")[0]
-    assert rec["first_valid_at"] == "2026-12-31T18:30:00.000000+00:00"
+    assert r == {"status": "recorded", "counts_until": "2027-01-15T18:30:00.000000+00:00"}   # click + 15 days, not sign-in + 15
+    assert _openings(c, "cust6")[0]["opened_at"] == "2026-12-31T18:30:00.000000+00:00"
     CLOCK["now"] = T0 + timedelta(days=15) - timedelta(seconds=1)           # the last second inside the window
-    inside = _order(c, "cust6", pid=S["pA"], attribution_token=_tok(c, "hg", S["pB"]))   # a newer link changes nothing
+    inside = _order(c, "cust6", pid=S["pA"])
     assert inside["seller_user_id"] == S["hg2"]["id"]
     CLOCK["now"] = T0 + timedelta(days=15)                                  # exactly 15 days: outside
     outside = _order(c, "cust6", pid=S["pA"])
     assert outside["seller_user_id"] is None and "marketing" not in outside
-    assert _records(c, "cust6")[0]["status"] == "expired"
     assert _claim(c, "cust6", token)["status"] == "expired"                 # the old token cannot restart it
-    # no commission outside the window; the order inside it earns under the existing rule (30% of the pre-GST price)
-    _pay(c, inside)
-    _pay(c, outside)
-    comm = _run(c, lambda: db.commissions.find({"order_id": {"$in": [inside["id"], outside["id"]]}, "type": "COMMISSION_DIRECT"}).to_list(None))
-    assert [(x["order_id"], x["user_id"], x["amount_paise"]) for x in comm] == [(inside["id"], S["hg2"]["id"], 30000)]
+    _pay(c, outside)                                                         # paid first: no link, no winner, no commission
+    assert _winner(c, "cust6") is None
+    _pay(c, inside)                                                          # placed inside the window: this purchase wins
+    assert _winner(c, "cust6")["hg_user_id"] == S["hg2"]["id"]
+    comm = _run(c, lambda: db.commissions.find({"order_id": {"$in": [inside["id"], outside["id"]]}}).to_list(None))
+    assert [(x["order_id"], x["type"], x["user_id"], x["amount_paise"]) for x in comm] == \
+        [(inside["id"], "HG_LINK_COMMISSION", S["hg2"]["id"], 10000)]       # 10 % of the 1000.00 pre-GST price
 
 
-def test_window_cannot_be_reopened_by_a_link_opened_during_it(c):
+def test_a_later_link_never_resets_the_window_of_an_earlier_one(c):
     _reset_attr(c, "cust4")
     a, b = _link(c, "hg", S["pB"]), _link(c, "hg2", S["pB"])
     CLOCK["now"] = T0
-    assert _claim(c, "cust4", _visit(c, a)["referral"]["token"])["status"] == "recorded"
+    first = _visit(c, a)["referral"]["token"]
+    assert _claim(c, "cust4", first)["counts_until"] == "2027-01-15T18:30:00.000000+00:00"
     CLOCK["now"] = T0 + timedelta(days=5)
-    later = _visit(c, b)["referral"]["token"]
-    assert _claim(c, "cust4", later)["status"] == "kept_existing"
-    CLOCK["now"] = T0 + timedelta(days=15, hours=1)                         # the first window is over
-    assert _claim(c, "cust4", later)["status"] == "superseded"              # opened while the first one held: does not count
-    assert _order(c, "cust4", pid=S["pB"], attribution_token=later)["seller_user_id"] is None
-    CLOCK["now"] = T0 + timedelta(days=16)
-    assert _claim(c, "cust4", _visit(c, b)["referral"]["token"])["status"] == "recorded"   # opening a link again afterwards does
-    assert _order(c, "cust4", pid=S["pB"])["seller_user_id"] == S["hg2"]["id"]
-    assert [r["status"] for r in sorted(_records(c, "cust4"), key=lambda r: r["first_valid_at"])] == ["expired", "active"]
+    assert _claim(c, "cust4", _visit(c, b)["referral"]["token"])["counts_until"] == "2027-01-20T18:30:00.000000+00:00"
+    windows = {x["hg_user_id"]: x["expires_at"] for x in _openings(c, "cust4")}
+    assert windows[S["hg"]["id"]] == "2027-01-15T18:30:00.000000+00:00"    # the earlier window did not move
+    assert _order(c, "cust4", pid=S["pB"])["seller_user_id"] == S["hg2"]["id"]    # unpaid: decides nothing
+    CLOCK["now"] = T0 + timedelta(days=15, hours=1)                         # hg's window is over, hg2's still counts
+    assert _claim(c, "cust4", first)["status"] == "expired"
+    assert _order(c, "cust4", pid=S["pB"], attribution_token=first)["seller_user_id"] == S["hg2"]["id"]
+    CLOCK["now"] = T0 + timedelta(days=20)                                  # both windows are over
+    assert _order(c, "cust4", pid=S["pB"])["seller_user_id"] is None
+    CLOCK["now"] = T0 + timedelta(days=21)
+    assert _claim(c, "cust4", _visit(c, a)["referral"]["token"])["status"] == "recorded"   # opening a link again counts afresh
+    assert _order(c, "cust4", pid=S["pB"])["seller_user_id"] == S["hg"]["id"]
+    assert _winner(c, "cust4") is None and len(_openings(c, "cust4")) == 3
 
 
 def test_inactive_homegenie_does_not_pass_the_attribution_on(c):
     _reset_attr(c, "cust4")
-    assert _claim(c, "cust4", _tok(c, "hg", S["pA"]))["status"] == "recorded"
+    won = _pay(c, _order(c, "cust4", pid=S["pA"], attribution_token=_tok(c, "hg", S["pA"])))
+    assert _winner(c, "cust4")["hg_user_id"] == S["hg"]["id"] and won["seller_user_id"] == S["hg"]["id"]
     _run(c, lambda: db.users.update_one({"id": S["hg"]["id"]}, {"$set": {"status": "red"}}))
     try:
         o = _order(c, "cust4", pid=S["pC"], attribution_token=_tok(c, "hg2", S["pC"]))
         assert o["seller_user_id"] is None and o["marketing"]["not_earning"] == "homegenie_not_active"   # nobody earns
-        recs = _records(c, "cust4")
-        assert len(recs) == 1 and recs[0]["hg_user_id"] == S["hg"]["id"] and recs[0]["status"] == "active"
+        assert o["marketing"]["basis"] == "winner"
+        paid = _pay(c, o)
+        assert paid["seller_user_id"] is None
+        assert _run(c, lambda: db.commissions.count_documents({"order_id": o["id"]})) == 0
+        assert _winner(c, "cust4")["hg_user_id"] == S["hg"]["id"]                                       # never passed on
         # a link of an inactive HomeGenie is not a valid referral: no token is issued for it
         assert _visit(c, _link(c, "hg2", S["pB"]))["referral"] is not None
         assert c.post("/api/marketing/ref-visit", json={"ref": S["hgred"]["distributor_id"]}).json()["referral"] is None
     finally:
         _run(c, lambda: db.users.update_one({"id": S["hg"]["id"]}, {"$set": {"status": "green"}}))
-    assert _order(c, "cust4", pid=S["pC"])["seller_user_id"] == S["hg"]["id"]   # active again, inside the window: earns again
+    assert _order(c, "cust4", pid=S["pC"])["seller_user_id"] == S["hg"]["id"]   # active again: the winner earns again
 
 
 def test_self_referral_never_creates_an_attribution(c):
@@ -776,30 +818,32 @@ def test_legacy_ref_link_parity(c):
     assert r["valid"] is True and r["self"] is False and r["referral"]["token"]
     o = _order(c, "cust", pid=S["pB"], attribution_token=r["referral"]["token"])
     assert o["seller_user_id"] == S["hg"]["id"] and o["marketing"]["source"] == "legacy_ref" and "link_code" not in o["marketing"]
-    assert _records(c, "cust")[0]["via"] == "order"                          # saved to the account with the first order
+    ops = _openings(c, "cust")
+    assert len(ops) == 1 and ops[0]["via"] == "order" and ops[0]["source"] == "legacy_ref"   # saved to the account with the order
 
 
-def test_concurrent_claims_orders_and_retries_create_one_attribution(c):
+def test_concurrent_claims_orders_and_payments_create_one_winner(c):
     _reset_attr(c, "cust3")
     a, b = _tok(c, "hg", S["pA"]), _tok(c, "hg2", S["pA"])
     with ThreadPoolExecutor(8) as ex:
         res = list(ex.map(lambda i: _claim(c, "cust3", a if i % 2 else b)["status"], range(8)))
-    recs = _records(c, "cust3")
-    assert len(recs) == 1 and recs[0]["status"] == "active" and "recorded" in res and set(res) <= {"recorded", "kept_existing"}
-    winner = recs[0]["hg_user_id"]
-    # concurrent first orders of a customer with no saved attribution, each carrying a different token: one record, one HomeGenie
-    _reset_attr(c, "cust3")
+    assert set(res) <= {"recorded", "already_recorded"} and res.count("recorded") == 2
+    assert len(_openings(c, "cust3")) == 2 and _winner(c, "cust3") is None   # one record per opening, and nobody has won
+    # concurrent first orders, each carrying a different token, then paid at the same moment: exactly one winner, and every
+    # one of those orders ends up with that winner's 10 % and nobody else's
     items = [S["pA"], S["pB"], S["pC"], S["pA"]]
     toks = [a, b, a, b]
     with ThreadPoolExecutor(4) as ex:
         orders = list(ex.map(lambda i: c.post("/api/orders", json={"items": [{"product_id": items[i], "quantity": i + 1}], "address": ADDR,
                                                                   "payment_method": "online", "attribution_token": toks[i]},
                                               headers=_hdr("cust3")).json(), range(4)))
-    stored = [_get(c, o["id"]) for o in orders]
-    recs = _records(c, "cust3")
-    assert len(recs) == 1 and {o["seller_user_id"] for o in stored} == {recs[0]["hg_user_id"]}
-    assert sorted(recs[0]["order_ids"]) == sorted(o["id"] for o in stored)
-    assert winner in (S["hg"]["id"], S["hg2"]["id"])
+    assert len(_openings(c, "cust3")) == 2                                    # the same openings, not new ones
+    paid = _pay_all(c, orders)
+    w = _winner(c, "cust3")
+    assert w["hg_user_id"] in (S["hg"]["id"], S["hg2"]["id"]) and w["order_id"] in [o["id"] for o in orders]
+    assert {o["seller_user_id"] for o in paid} == {w["hg_user_id"]}
+    comms = _run(c, lambda: db.commissions.find({"order_id": {"$in": [o["id"] for o in orders]}}).to_list(None))
+    assert len(comms) == 4 and {(x["type"], x["user_id"]) for x in comms} == {("HG_LINK_COMMISSION", w["hg_user_id"])}
 
 
 # ================================================================================== commission, refunds and earnings view
@@ -811,24 +855,23 @@ def test_commission_once_and_reversed_on_refund(c):
     _run(c, lambda: shop_routes._process_paid_order("cs_" + o["id"][:12]))          # a duplicate payment notification
     from commission import distribute_sale_commissions
     _run(c, lambda: distribute_sale_commissions(paid, {"id": paid["user_id"]}))         # and a direct retry
-    comms = _run(c, lambda: db.commissions.find({"order_id": o["id"], "type": "COMMISSION_DIRECT"}).to_list(None))
-    assert len(comms) == 1 and comms[0]["user_id"] == S["hg2"]["id"] and comms[0]["amount_paise"] == 30000  # 30% of 1000.00 pre-GST
+    comms = _run(c, lambda: db.commissions.find({"order_id": o["id"]}).to_list(None))
+    assert [(x["type"], x["user_id"], x["amount_paise"]) for x in comms] == [("HG_LINK_COMMISSION", S["hg2"]["id"], 10000)]  # 10 % of 1000.00
     links = {lk["code"]: lk for lk in c.get("/api/homegenie/links", headers=_hdr("hg2")).json()["links"]}
-    assert links[code]["orders_paid"] == 1 and links[code]["pending_paise"] == 30000
+    assert links[code]["orders_paid"] == 1 and links[code]["pending_paise"] == 10000
     # refund: reversed once, a retry of the same refund changes nothing
     r1 = _run(c, lambda: shop_routes.reverse_order_financials(o["id"], reference="p08-refund", reason="test refund"))
     r2 = _run(c, lambda: shop_routes.reverse_order_financials(o["id"], reference="p08-refund", reason="test refund"))
-    assert r1["reversed"] >= 1 and r2.get("duplicate") is True
-    cm = _run(c, lambda: db.commissions.find_one({"order_id": o["id"], "type": "COMMISSION_DIRECT"}))
-    assert cm["status"] == "REVERSED" and cm["reversed_paise"] == 30000
+    assert r1["reversed"] == 1 and r2.get("duplicate") is True
+    cm = _run(c, lambda: db.commissions.find_one({"order_id": o["id"], "type": "HG_LINK_COMMISSION"}))
+    assert cm["status"] == "REVERSED" and cm["reversed_paise"] == 10000
     links = {lk["code"]: lk for lk in c.get("/api/homegenie/links", headers=_hdr("hg2")).json()["links"]}
-    assert links[code]["reversed_paise"] == 30000 and links[code]["pending_paise"] == 0
+    assert links[code]["reversed_paise"] == 10000 and links[code]["pending_paise"] == 0
     e = c.get("/api/homegenie/earnings", headers=_hdr("hg2")).json()
-    assert e["via_tracked_links"]["reversed_paise"] >= 30000
-    # the refund reverses this order's commission only; the attribution itself is unchanged and the next order in the window
-    # still counts (existing refund / reversal rules, nothing re-opened or moved)
-    recs = _records(c, "cust2")
-    assert len(recs) == 1 and recs[0]["status"] == "active" and recs[0]["hg_user_id"] == S["hg2"]["id"]
+    assert e["via_tracked_links"]["reversed_paise"] >= 10000 and e["referral"]["reversed_paise"] >= 10000
+    # the refund reverses this order's commission only; the winner is unchanged and the next order still counts for them
+    # (existing refund / reversal rules, nothing re-opened or moved - owner decision recorded as OD-ATTR-03)
+    assert _winner(c, "cust2")["hg_user_id"] == S["hg2"]["id"]
     assert _order(c, "cust2", pid=S["pC"])["seller_user_id"] == S["hg2"]["id"]
 
 

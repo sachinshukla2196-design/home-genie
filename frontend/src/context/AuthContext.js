@@ -31,8 +31,8 @@ export function AuthProvider({ children }) {
   const applyAuth = (data) => {
     localStorage.setItem("anj_token", data.token);
     setUser(data.user);
-    // OD-P08-01: a referral token held by this browser is saved to the account at sign-in (the first valid referral wins; its
-    // 15-day window never moves). See lib/sellerRef.js and backend/homegenie_sharing.py.
+    // Purchase-winner rule: a referral token held by this browser is saved to the account at sign-in as a link opening (each
+    // counts for 15 days from its own opening). See lib/sellerRef.js and backend/homegenie_sharing.py.
     claimHeldReferral();
   };
 

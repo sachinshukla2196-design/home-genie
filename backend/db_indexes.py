@@ -203,6 +203,19 @@ SPECS = [
     {"coll": "customer_attributions", "keys": [("customer_id", 1), ("holds_until", -1)], "name": "customer_attributions_customer_until"},
     {"coll": "coupon_redemptions", "keys": [("campaign_id", 1), ("status", 1), ("hold_expires_at", 1)],
      "name": "coupon_redemptions_campaign_hold"},
+    # Founder work order 2026-12-10 ("purchase winner" attribution): link openings saved on the account (newest first) and
+    # the winners by HomeGenie. One winner per customer is guaranteed by `referral_winners._id` = customer id (no index needed).
+    {"coll": "attribution_candidates", "keys": [("customer_id", 1), ("opened_at", -1)], "name": "attribution_candidates_customer_opened"},
+    {"coll": "referral_winners", "keys": [("hg_user_id", 1), ("won_at", -1)], "name": "referral_winners_hg"},
+    # rewards (work order 2026-12-10): one redemption per id (the id is derived from the member's idempotency key)
+    {"coll": "reward_items", "keys": [("id", 1)], "name": "reward_items_id_unique", "unique": True},
+    {"coll": "reward_redemptions", "keys": [("id", 1)], "name": "reward_redemptions_id_unique", "unique": True},
+    {"coll": "reward_redemptions", "keys": [("user_id", 1), ("created_at", -1)], "name": "reward_redemptions_user"},
+    {"coll": "reward_redemptions", "keys": [("status", 1), ("created_at", -1)], "name": "reward_redemptions_status"},
+    # vendor promotion proposals (work order 2026-12-10, Part 5): one document per id; a vendor lists its own, admins by status
+    {"coll": "vendor_promotion_proposals", "keys": [("id", 1)], "name": "vendor_promotion_proposals_id_unique", "unique": True},
+    {"coll": "vendor_promotion_proposals", "keys": [("vendor_id", 1), ("created_at", -1)], "name": "vendor_promotion_proposals_vendor"},
+    {"coll": "vendor_promotion_proposals", "keys": [("status", 1), ("updated_at", -1)], "name": "vendor_promotion_proposals_status"},
 ]
 
 # Indexes that a spec replaces. Dropped only after the replacement is confirmed safe to create (no duplicates). A legacy index with

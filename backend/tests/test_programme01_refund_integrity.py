@@ -188,7 +188,8 @@ def test_duplicate_and_concurrent_confirmation_books_once(w):
     assert outs.count(200) == 1
     assert w.confirm("fin2", case["id"], ref).status_code == 400          # already confirmed
     assert len(w.events(o["id"], "completed")) == 1 and w.get(o["id"])["refunded_paise"] == 60000
-    assert sum(len(c.get("reversal_records", [])) for c in w.comms(o["id"])) == 1
+    assert w.one_each(o["id"])                                            # model v2: the benefit row and the link row
+    assert [len(c.get("reversal_records", [])) for c in w.comms(o["id"])] == [1, 1]   # each reduced exactly once
 
 
 def test_a_reference_used_by_another_case_is_refused(w):

@@ -87,7 +87,8 @@ def _paid_order(c, seller=True):
 
 
 def _comm(c, oid):
-    return _run(c, lambda: db.commissions.find_one({"order_id": oid, "type": "COMMISSION_DIRECT"}, {"_id": 0}))
+    # model v2: the link owner's 10 % referral commission (the buyer here is not an active HomeGenie, so it is the only row)
+    return _run(c, lambda: db.commissions.find_one({"order_id": oid, "type": "HG_LINK_COMMISSION"}, {"_id": 0}))
 
 
 def _set(c, oid, **fields):

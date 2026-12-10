@@ -10,11 +10,13 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 
 beforeEach(() => { localStorage.clear(); API.post.mockReset(); });
 
-describe("sellerRef (OD-P08-01: first valid referral wins for 15 days)", () => {
-  test("the first referral token is kept; a later link never replaces it", () => {
+describe("sellerRef (purchase winner: the browser offers the most recent valid link; the server decides)", () => {
+  test("the most recent valid referral token is the one offered", () => {
     expect(holdReferral(ref("first.sig"))).toBe(true);
-    expect(holdReferral(ref("second.sig"))).toBe(false);
-    expect(attributionPayload()).toEqual({ attribution_token: "first.sig" });
+    expect(holdReferral(ref("second.sig"))).toBe(true);
+    expect(attributionPayload()).toEqual({ attribution_token: "second.sig" });
+    expect(holdReferral(ref("expired.sig", -1))).toBe(false);   // an expired token never replaces a valid one
+    expect(attributionPayload()).toEqual({ attribution_token: "second.sig" });
   });
 
   test("an expired or missing token is not kept, and an ended window frees the slot", () => {
@@ -45,8 +47,12 @@ describe("sellerRef (OD-P08-01: first valid referral wins for 15 days)", () => {
     await flush();
     expect(API.post).toHaveBeenCalledWith("/marketing/ref-visit", { ref: "HG000123" });
     expect(attributionPayload()).toEqual({ attribution_token: "legacy.sig" });
-    captureSellerRef("?ref=HG000777", "/");                // a token is held: no second request, nothing replaced
-    expect(API.post).toHaveBeenCalledTimes(1);
+    API.post.mockResolvedValue({ data: { valid: true, referral: ref("later.sig") } });
+    captureSellerRef("?ref=HG000777", "/");                // a later valid link replaces the held token
+    captureSellerRef("?ref=HG000777", "/");                // the same code while its request is pending: no second request
+    await flush();
+    expect(API.post).toHaveBeenCalledTimes(2);
+    expect(attributionPayload()).toEqual({ attribution_token: "later.sig" });
   });
 
   test("an inactive HomeGenie's link (no token) stores nothing", async () => {

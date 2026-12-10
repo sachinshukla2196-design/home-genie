@@ -119,6 +119,10 @@ import marketing_studio  # noqa: E402  (Programme 08: admin marketing studio)
 app.include_router(marketing_studio.router)
 import homegenie_sharing  # noqa: E402  (Programme 08: HomeGenie product sharing and earnings)
 app.include_router(homegenie_sharing.router)
+import rewards  # noqa: E402  (work order 2026-12-10: reward catalogue and points redemption)
+app.include_router(rewards.router)
+import vendor_promotions  # noqa: E402  (work order 2026-12-10: vendor-proposed promotions, admin review)
+app.include_router(vendor_promotions.router)
 
 _cors_raw = os.environ.get("CORS_ALLOWED_ORIGINS") or os.environ.get("CORS_ORIGINS", "")
 _cors = [o.strip() for o in _cors_raw.split(",") if o.strip() and o.strip() != "*"]

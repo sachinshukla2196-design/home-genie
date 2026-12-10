@@ -40,7 +40,8 @@ os.environ.setdefault("JWT_SECRET", "demo-jwt-" + "x" * 40)
 
 from fastapi.testclient import TestClient  # noqa: E402
 import server  # noqa: E402
-from homegenie_sharing import issue_token  # noqa: E402  (OD-P08-01: orders carry a signed referral token)
+from homegenie_sharing import issue_token  # noqa: E402  (orders carry a signed referral token; the server decides the winner)
+from scripts.demo_catalogue_data import PRODUCTS as DEMO_PRODUCTS, REWARDS as DEMO_REWARDS, product_body  # noqa: E402
 import db_indexes  # noqa: E402
 import core  # noqa: E402
 from core import db, hash_password, new_id, now_iso  # noqa: E402
@@ -95,7 +96,9 @@ def order(cust_key, addr, items, seller=None, cod=False):
 
 def pay(cust_key, order_id, ref):
     ok(c.post("/api/payments/upi-claim", headers=H(cust_key), json={"order_id": order_id, "reference": ref}), "upi claim")
-    ok(c.put(f"/api/admin/payments/upi-confirm/{order_id}", headers=H("admin"), json={"reference": ref}), "upi confirm")
+    # FIN-01 / finance roles: only a finance administrator confirms, and must state the exact amount received
+    total = ok(c.get(f"/api/orders/{order_id}", headers=H(cust_key)), "read order")["total"]
+    ok(c.put(f"/api/admin/payments/upi-confirm/{order_id}", headers=H("accounts"), json={"reference": ref, "amount": total}), "upi confirm")
 
 
 def fulfil(vkey, order_id, steps):
@@ -162,10 +165,11 @@ def product(vkey, body, approve=True, reject_reason=None):
     return p
 
 
-def register_genie(key, name, mobile, email, sponsor, password):
+def register_genie(key, name, mobile, email, sponsor, password, account_type="homegenie"):
     ok(c.post("/api/auth/register-request", json={"full_name": name, "mobile": mobile, "email": email, "password": password,
                                                    "confirm_password": password, "sponsor_id": sponsor or "", "city": "New Delhi",
-                                                   "state": "Delhi", "pincode": "110001", "address": "Demo address"}), f"register {key}")
+                                                   "state": "Delhi", "pincode": "110001", "address": "Demo address",
+                                                   "account_type": account_type}), f"register {key}")
     login_user(key, mobile, password)
     return run(lambda: db.users.find_one({"mobile": mobile}, {"_id": 0}))
 
@@ -188,7 +192,12 @@ def seed():
         account("Admin", f"Demo {role.replace('_', ' ').title()}", role, user, PW[role], "/admin-secure-login")
 
     # ---------------- money settings for the demo: release window 0 first (so some earnings are genuinely released)
-    ok(c.put("/api/admin/settings", headers=H("super"), json={"return_window_days": 0}), "window 0")
+    ok(c.put("/api/admin/settings", headers=H("super"), json={"return_window_days": 0, "return_window_reason": "Demo database only: release window 0 for the demo"}), "window 0")
+    # D-05: payout and release eligibility also follow the customer return window (returns policy) - opened to 0 for phase A too
+    ret_pol = run(__import__("returns_routes").get_returns_policy)
+    ret_keep = {k: ret_pol.get(k) for k in ("enabled", "excluded_categories", "notes") if ret_pol.get(k) is not None}
+    ok(c.put("/api/admin/returns/policy", headers=H("super"), json={**ret_keep, "window_days": 0,
+                                                                     "reason": "Demo database only: release window 0 for the demo"}), "returns window 0 (phase A)")
 
     # ---------------- VENDOR 1: public "Apply to sell" -> applicant signs in -> admin converts -> onboarding -> approval
     v1_mobile, v1_email = "9820000101", "owner@kanchisilk.demo.homegenies.test"
@@ -260,6 +269,28 @@ def seed():
                                                  "confirm_password": PW["vendor"]}), "v4 apply")
     account("Vendor", "Vendor 4 — Banaras Weaves (APPLICATION / ONBOARDING)", "vendor applicant", v4_email, PW["vendor"], "/vendor/login")
 
+    # ---------------- VENDOR 5: the isolated DEMO CATALOGUE vendor (work order Part 9). A clearly fictional demo supplier that owns the
+    # 23 illustrative products below; no real business is implied. Onboarded through the same admin flow as vendor 2.
+    v5_mobile, v5_email = "9820000501", "owner@catalogue.demo.homegenies.test"
+    v5 = ok(c.post("/api/admin/vendors/create", headers=H("admin"), json={"business_name": "HOME GENIES Demo Catalogue (illustrative)",
+                                                                          "full_name": "Demo Catalogue Owner", "mobile": v5_mobile, "email": v5_email}), "v5 create")
+    v5id = v5["vendor_id"]
+    appr5 = onboard_and_approve(v5id, sections_for(
+        "HOME GENIES Demo Catalogue (illustrative)", "HOME GENIES Demo Catalogue", "proprietorship", ["wholesaler"],
+        "Demo-only supplier holding the illustrative demo catalogue. Not a real business.",
+        ["Sarees", "Fashion Products", "Makeup, Beauty & Skincare", "Household Essentials"],
+        {"full_name": "Demo Catalogue Owner", "designation": "Proprietor", "mobile": v5_mobile, "email": v5_email},
+        "ABCPD5555D", "07ABCPD5555D1Z1", {"line1": "1, Demo Street", "city": "New Delhi", "state": "Delhi", "pincode": "110001"},
+        {"account_holder": "Demo Catalogue Owner", "bank_name": "Demo Bank", "account_number": "50100000000555", "account_number_confirm": "50100000000555",
+         "ifsc": "HDFC0000555", "account_type": "current"}), ["pan", "bank_proof", "address_proof", "identity", "gst"], 10.0)
+    ok(c.post("/api/vendor/invitation/owner/accept", json={"token": appr5["invitation"]["token"], "password": PW["vendor"]}), "v5 accept invitation")
+    login_user("v5", v5_email, PW["vendor"])
+    account("Vendor", "Vendor 5 Owner — HOME GENIES Demo Catalogue (23 illustrative products)", "vendor owner", v5_email, PW["vendor"], "/vendor/login")
+    D = {}
+    for row in DEMO_PRODUCTS:
+        D[row[0]] = product("v5", product_body(row))
+    REPORT["demo_catalogue"] = {"vendor_id": v5id, "products": len(D), "images": len({p["images"][0] for p in D.values()})}
+
     # ---------------- products
     P = {}
     P["kss"] = product("v1", {"sku": "KSH-KANJ-001", "name": "Kanjivaram Silk Saree — Temple Border", "mrp": 8999, "selling_price": 7499, "stock": 25,
@@ -309,7 +340,8 @@ def seed():
         ok(c.post("/api/vendor/staff/accept", json={"token": inv["token"], "mobile": mobile, "full_name": name, "password": PW["staff"]}), f"accept {role}")
         account("Vendor", f"Vendor 1 Staff — {name}", role, mobile, PW["staff"], "/vendor/login")
 
-    # ---------------- HomeGenies (register -> own qualifying purchase -> admin activation), sponsor chain Meera > Anita > Priya > Neha
+    # ---------------- HomeGenies (register -> own qualifying purchase -> admin activation). Each was invited by the one before
+    # (Meera > Anita > Priya > Neha): an invitation is recorded for history only and earns nothing; there is no team commission.
     g = {}
     g["meera"] = register_genie("meera", "Meera Iyer", "9840000101", "meera@demo.homegenies.test", "", PW["genie"])
     addr_g = {"full_name": "Meera Iyer", "mobile": "9840000101", "line1": "Flat 3B, Lodhi Colony", "city": "New Delhi", "state": "Delhi", "pincode": "110003"}
@@ -329,7 +361,7 @@ def seed():
                             [{"product_id": P["ban"]["id"], "quantity": 1, "variant_sku": "KSH-BANG-002-MAR"}])
     g["neha"] = register_genie("neha", "Neha Gupta", "9840000104", "neha@demo.homegenies.test", g["priya"]["distributor_id"], PW["genie"])
     for key, label in (("priya", "Home Genie 1 — Priya Sharma (ACTIVE, main)"), ("neha", "Home Genie 2 — Neha Gupta (NEW, not yet activated)"),
-                       ("anita", "Home Genie 3 — Anita Verma (EARNINGS / WALLET demo)"), ("meera", "Home Genie 4 — Meera Iyer (team leader)")):
+                       ("anita", "Home Genie 3 — Anita Verma (EARNINGS / WALLET demo)"), ("meera", "Home Genie 4 — Meera Iyer (invited Anita; invitations earn nothing)")):
         account("Home Genies", label, "distributor (HomeGenie)", g[key]["mobile"], PW["genie"], "/login")
     # the activation orders are delivered by the vendors
     fulfil("v1", act["meera"]["id"], ["accepted", "packed", "dispatched", "delivered"])
@@ -352,8 +384,32 @@ def seed():
     a3 = order("imran", ADDR["Imran"], [{"product_id": P["kss"]["id"], "quantity": 1}], seller=pr)
     pay("imran", a3["id"], f"DEMOUPI{a3['order_number']}")
     fulfil("v1", a3["id"], ["accepted", "packed", "dispatched", "delivered"])
+    # ---------------- DEMO SCENARIOS (work order Part 9) in the demo catalogue, still in the release-window-0 phase
+    # 5: an ACTIVE HomeGenie buys for herself -> 30 % direct-purchase benefit to Priya
+    s5 = order("priya", {**addr_g, "full_name": "Priya Sharma", "mobile": "9840000103"}, [{"product_id": D["electric-kettle"]["id"], "quantity": 1}])
+    pay("priya", s5["id"], f"DEMOUPI{s5['order_number']}")
+    fulfil("v5", s5["id"], ["accepted", "packed", "dispatched", "delivered"])
+    # 6: Priya creates her link for a demo product;  7: a new shopper opens it;  8: buys through it;  9: Priya earns 10 %
+    link = ok(c.post("/api/homegenie/links", headers=H("priya"), json={"product_id": D["everyday-cotton-saree"]["id"]}), "priya link")["link"]
+    register_genie("asha", "Asha Nair", "9810000104", "asha@demo.homegenies.test", "", PW["customer"], account_type="customer")
+    account("Customer / Shop", "Customer — Asha Nair (bought through Priya's link)", "customer (buyer)", "9810000104", PW["customer"], "/login")
+    seen = ok(c.post(f"/api/marketing/visit/{link['code']}", headers=H("asha"), json={"visitor": "demo-asha"}), "asha opens the link")
+    s8 = ok(c.post("/api/orders", headers=H("asha"), json={"items": [{"product_id": D["everyday-cotton-saree"]["id"], "quantity": 2}],
+                                                            "address": {**ADDR["Rohit"], "full_name": "Asha Nair", "mobile": "9810000104"},
+                                                            "payment_method": "online", "attribution_token": seen["referral"]["token"]}), "asha order")
+    pay("asha", s8["id"], f"DEMOUPI{s8['order_number']}")
+    fulfil("v5", s8["id"], ["accepted", "packed", "dispatched", "delivered"])
+    # 1: a regular shopper browses and buys from the demo catalogue (no HomeGenie link)
+    register_genie("sunita", "Sunita Rao", "9810000105", "sunita@demo.homegenies.test", "", PW["customer"], account_type="customer")
+    account("Customer / Shop", "Customer — Sunita Rao (regular shopper)", "customer (buyer)", "9810000105", PW["customer"], "/login")
+    s1 = order("sunita", {**ADDR["Kavita"], "full_name": "Sunita Rao", "mobile": "9810000105"},
+               [{"product_id": D["gentle-face-cleanser"]["id"], "quantity": 1}, {"product_id": D["kitchen-storage-set"]["id"], "quantity": 1}])
+    pay("sunita", s1["id"], f"DEMOUPI{s1['order_number']}")
+    fulfil("v5", s1["id"], ["accepted", "packed", "dispatched", "delivered"])
     release_commissions("phaseA")
-    ok(c.put("/api/admin/settings", headers=H("super"), json={"return_window_days": 7}), "window back to 7")
+    ok(c.put("/api/admin/settings", headers=H("super"), json={"return_window_days": 7, "return_window_reason": "Demo database only: restore the 7-day window"}), "window back to 7")
+    ok(c.put("/api/admin/returns/policy", headers=H("super"), json={**ret_keep, "window_days": int(ret_pol.get("window_days") or 7),
+                                                                     "reason": "Demo database only: restore the return window"}), "returns window back (phase B)")
 
     # ---------------- PHASE B (normal 7-day window): pending earnings and every operational state
     b1 = order("rohit", ADDR["Rohit"], [{"product_id": P["ban"]["id"], "quantity": 1, "variant_sku": "KSH-BANG-002-NAV"},
@@ -410,18 +466,81 @@ def seed():
     # ---------------- vendor finance: settlement policy, one PAID settlement (V2) and one REQUESTED settlement (V1)
     ok(c.put("/api/admin/finance/policy", headers=H("accounts"), json={"active": True, "require_dual_approval": True, "min_settlement": 0,
                                                                        "cod_overdue_days": 7, "notes": "Demo settlement policy"}), "settlement policy")
+    # Decision 3 / D-05: vendor money is payable only after the customer return window. In the DEMO database the super admin
+    # opens the window to 0 (with a reason) just for this step, so one settlement can be shown paid, then restores it.
+    pol = run(__import__("returns_routes").get_returns_policy)
+    keep = {k: pol.get(k) for k in ("enabled", "excluded_categories", "notes") if pol.get(k) is not None}
+    ok(c.put("/api/admin/returns/policy", headers=H("super"), json={**keep, "window_days": 0,
+                                                                     "reason": "Demo database only: show a paid settlement"}), "returns window 0")
     s2 = ok(c.post("/api/admin/finance/settlements", headers=H("accounts"), json={"vendor_id": v2id, "amount": 500, "note": "Demo settlement"}), "v2 settlement")
     ok(c.post(f"/api/admin/finance/settlements/{s2['id']}/action", headers=H("super"), json={"action": "approve", "note": "Demo approval"}), "approve settlement")
     ok(c.post(f"/api/admin/finance/settlements/{s2['id']}/action", headers=H("accounts"), json={"action": "mark_paid", "reference": f"DEMONEFT{s2['number']}"}),
        "pay settlement")
     ok(c.post("/api/admin/finance/settlements", headers=H("accounts"), json={"vendor_id": v1id, "amount": 1000, "note": "Demo settlement awaiting approval"}),
        "v1 settlement")
+    ok(c.put("/api/admin/returns/policy", headers=H("super"), json={**keep, "window_days": int(pol.get("window_days") or 7),
+                                                                     "reason": "Demo database only: restore the return window"}), "returns window back")
 
     # ---------------- support ticket (vendor 1) with an admin reply
     t = ok(c.post("/api/vendor/support/tickets", headers=H("v1"), json={"category": "settlement", "subject": "When will my first settlement be paid?",
                                                                          "body": "Hello team, please confirm the settlement schedule for this month."}), "ticket")
     ok(c.post(f"/api/admin/support/tickets/{t['id']}/reply", headers=H("support"), json={"body": "Settlements are processed monthly after approval (demo reply)."}),
        "ticket reply")
+
+    # ---------------- DEMO SCENARIOS continued
+    # 3 + 4: a new HomeGenie makes a qualifying Rs 2,500 (before GST) demo purchase and pays; she waits in the admin's activation queue
+    g["kiran"] = register_genie("kiran", "Kiran Desai", "9840000105", "kiran@demo.homegenies.test", "", PW["genie"])
+    s3 = order("kiran", {**addr_g, "full_name": "Kiran Desai", "mobile": "9840000105"}, [{"product_id": D["soft-silk-festive-saree"]["id"], "quantity": 1}])
+    pay("kiran", s3["id"], f"DEMOUPI{s3['order_number']}")
+    account("Home Genies", "Home Genie 5 — Kiran Desai (qualifying purchase paid: approve her in Admin > Activations)", "distributor (HomeGenie)",
+            "9840000105", PW["genie"], "/login")
+    # 10 + 11: an admin creates a promotion, a second admin approves it, it is published, and HomeGenie sharing is enabled with a reason
+    from datetime import timedelta
+    start, end = datetime.now(timezone.utc) - timedelta(hours=1), datetime.now(timezone.utc) + timedelta(days=30)
+    cp = ok(c.post("/api/admin/marketing/campaigns", headers=H("admin"), json={
+        "name": "Festive sarees (demo)", "summary": "Illustrative demo promotion", "starts_at": start.isoformat(), "ends_at": end.isoformat(),
+        "audience": "all", "categories": ["Sarees"], "product_ids": [], "min_order_paise": 0,
+        "banner": {"title": "Festive sarees", "subtitle": "Demo promotion", "image_desktop": "/demo/products/soft-silk-festive-saree.webp",
+                   "alt": "Illustration of a festive silk saree (demo image)", "link": "/app/products?category=Sarees"},
+        "message": None, "coupon": None,
+        "terms": {"refund_rule": "Refunds follow the normal return policy", "cancellation_rule": "Cancelling an order follows the normal rules"}}), "campaign")
+    ok(c.post(f"/api/admin/marketing/campaigns/{cp['id']}/action", headers=H("admin"), json={"action": "submit"}), "campaign submit")
+    ok(c.post(f"/api/admin/marketing/campaigns/{cp['id']}/action", headers=H("super"), json={"action": "approve"}), "campaign approve")
+    cp = ok(c.post(f"/api/admin/marketing/campaigns/{cp['id']}/action", headers=H("admin"), json={"action": "publish"}), "campaign publish")
+    ok(c.post(f"/api/admin/marketing/campaigns/{cp['id']}/sharing", headers=H("admin"),
+              json={"enabled": True, "reason": "Demo: let HomeGenies share the festive sarees", "version": cp["version"]}), "campaign sharing")
+    # 12: Priya sees it in her promotions (sharing itself happens on her device; nothing is recorded until someone opens the link)
+    REPORT["demo_promotions_for_priya"] = len(ok(c.get("/api/homegenie/promotions", headers=H("priya")), "priya promotions")["items"])
+    # 14: reward catalogue: two planned placeholders and one demo-only reward; redemption is opened IN THE DEMO DATABASE ONLY
+    rw = {}
+    for item in DEMO_REWARDS:
+        body = {**item, "status": "draft" if item["status"] == "available" else item["status"]}
+        rw[item["name"]] = ok(c.post("/api/admin/rewards/items", headers=H("admin"), json=body), "reward item")
+        if item["status"] == "available":                     # a finance admin who did not create it makes it redeemable
+            it = rw[item["name"]]
+            ok(c.put(f"/api/admin/rewards/items/{it['id']}", headers=H("accounts"), json={**item, "version": it["version"]}), "reward available")
+    ok(c.post("/api/admin/rewards/redemption-switch", headers=H("super"), json={"enabled": True, "reason": "Demo database only: try the reward flow"}),
+       "rewards on (demo)")
+    demo_reward = next(v for k, v in rw.items() if k.startswith("Demo reward"))
+    if ok(c.get("/api/rewards/catalogue", headers=H("priya")), "catalogue")["points_available"] >= 100:
+        ok(c.post("/api/rewards/redeem", headers=H("priya"), json={"item_id": demo_reward["id"], "idempotency_key": f"demo-{BATCH}-priya"}),
+           "priya reward request")
+    else:
+        REPORT["notes"].append("Priya has fewer than 100 available points: no demo reward request created")
+    # Vendor promotion proposal from the demo vendor, sent for review (Admin > Vendor promotions decides)
+    vp = ok(c.post("/api/vendor/promotions", headers=H("v5"), json={
+        "title": "Household week (demo)", "description": "Illustrative vendor-funded proposal", "scope": "category", "category": "Household Essentials",
+        "product_ids": [], "discount": {"kind": "percent", "percent": 10, "max_discount_paise": 20000}, "vendor_funding_pct": 100,
+        "funding_note": "Demo: the vendor funds the whole discount", "starts_at": start.isoformat(), "ends_at": end.isoformat()}), "vendor proposal")
+    ok(c.post(f"/api/vendor/promotions/{vp['id']}/submit", headers=H("v5"), json={"version": vp["version"]}), "vendor proposal submit")
+    REPORT["demo_scenarios"] = {
+        "1_regular_shopper": "Sunita Rao bought demo products without a link", "2_not_yet_qualified": "Neha Gupta (small purchase only)",
+        "3_qualifying_purchase": "Kiran Desai paid a Rs 2,500+ (before GST) demo order", "4_admin_approval": "Admin > Activations: approve Kiran",
+        "5_active_hg_purchase": "Priya bought the demo kettle: 30% direct-purchase benefit", "6_product_link": f"Priya's link /s/{link['code']}",
+        "7_customer_opens_link": "Asha Nair opened Priya's link", "8_purchase_through_link": "Asha bought 2 cotton sarees through it",
+        "9_referral_earning": "Priya's 10% referral commission (Share & Earn)", "10_promotion_published": "Festive sarees (demo)",
+        "11_sharing_enabled": "HomeGenie sharing enabled with a reason", "12_hg_shares": "Priya > Share products > Promotions",
+        "13_milestones_points": "Priya's home page: points and milestones", "14_rewards": "Rewards: planned placeholders + one demo reward request"}
 
     # ---------------- tag everything as this demo batch
     async def tag():

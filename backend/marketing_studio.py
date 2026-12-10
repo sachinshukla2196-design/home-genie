@@ -294,6 +294,13 @@ def _view(c: dict, now: Optional[str] = None) -> dict:
     out["history"] = (c.get("history") or [])[-15:]
     out["needs_finance_approval"] = bool(c.get("coupon"))
     out["homegenie_sharing"] = bool(c.get("homegenie_sharing"))
+    if c.get("vendor_promotion"):
+        vp = c["vendor_promotion"]
+        out["funding"] = {"status": "vendor_proposal_approved", "vendor_name": vp.get("vendor_name"),
+                          "vendor_funding_pct": (vp.get("approved_terms") or {}).get("vendor_funding_pct"),
+                          "commission_base": COMMISSION_BASE_WITH_COUPON, "discount_applied_at_checkout": False,
+                          "note": "Approved vendor proposal: these terms cannot be changed here. The discount is NOT applied at "
+                                  "checkout (OD-P08-02), so the banner must not promise a price reduction."}
     if c.get("coupon"):
         # nothing about funding is guessed: OD-P08-02 (a) is open, so the screen says so instead of naming a funder
         out["funding"] = {"status": "not_decided", "commission_base": COMMISSION_BASE_WITH_COUPON,

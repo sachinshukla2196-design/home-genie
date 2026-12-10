@@ -151,7 +151,8 @@ def test_attributed_orders_are_paged_on_the_server_and_mask_the_customer(c):
     assert states == {"O_ONE": "paid", "O_MULTI": "paid", "O_PART": "returned", "O_FULL": "refunded", "O_CANCEL": "cancelled",
                       "O_UNPAID": "awaiting_payment", "O_DELIV": "delivered", "O_DUP": "paid"}
     first = c.get("/api/homegenie/orders", params={"state": "returned"}, headers=_hdr("hg")).json()["items"][0]
-    assert first["customer"] == "Meera" and "mobile" not in str(first)
+    # no personal data of the customer reaches the HomeGenie (work order 2026-12-10): no name, mobile or e-mail
+    assert "customer" not in first and "Meera" not in str(first) and "mobile" not in str(first) and "@" not in str(first)
 
 
 def test_only_the_member_sees_their_figures(c):
@@ -176,4 +177,6 @@ def test_a_real_attributed_order_flows_into_the_figures(c):
     assert after["attributed_orders"] == before["attributed_orders"] + 1 and after["paid_orders"] == before["paid_orders"] + 1
     assert after["gross_sales_paise"] - before["gross_sales_paise"] == 210000
     assert after["commission_basis_paise"] - before["commission_basis_paise"] == 200000            # taxable value of 2 x 1050 at 5%
-    assert after["commission_earned_paise"] - before["commission_earned_paise"] == 60000           # 30% of the basis, as recorded
+    assert after["commission_earned_paise"] - before["commission_earned_paise"] == 20000           # model v2: 10 % referral commission
+    got = _run(c, lambda: db.commissions.find({"order_id": o["id"]}, {"_id": 0, "type": 1, "user_id": 1}).to_list(None))
+    assert got == [{"type": "HG_LINK_COMMISSION", "user_id": S["hg"]["id"]}]                       # the link owner only (customer buyer)

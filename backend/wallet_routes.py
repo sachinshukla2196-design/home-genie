@@ -348,9 +348,13 @@ async def dashboard(user: dict = Depends(get_current_user)):
     ref_count = await db.referral_relationships.count_documents({"sponsor_id": user["id"]})
     sales_count = await db.orders.count_documents({"seller_user_id": user["id"], "payment_status": "paid"})
     pending_comm = sum(c.get("amount", 0.0) for c in commissions if c.get("status") == "PENDING")
-    referral_comm = sum(c.get("amount", 0.0) for c in commissions if c.get("type") == "COMMISSION_REFERRAL")
+    # commission model v2 (2026-12-10): each kind is shown on its own, never mixed with records under the earlier rules
+    by_type = lambda t: round(sum(c.get("amount", 0.0) for c in commissions if c.get("type") == t), 2)  # noqa: E731
+    purchase_benefit = by_type("HG_PURCHASE_BENEFIT")
+    link_commission = by_type("HG_LINK_COMMISSION")
+    earlier_direct, earlier_referral = by_type("COMMISSION_DIRECT"), by_type("COMMISSION_REFERRAL")
     # team commission was retired on 2026-12-10; records credited before then are shown separately, as history
-    legacy_team = sum(c.get("amount", 0.0) for c in commissions if c.get("type") == "COMMISSION_TEAM")
+    legacy_team = by_type("COMMISSION_TEAM")
     txns = await db.wallet_transactions.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(5)
     notif = await db.notifications.find({"user_id": user["id"], **LIVE_NOTIFICATION}, {"_id": 0}).sort("created_at", -1).to_list(5)
 
@@ -369,12 +373,14 @@ async def dashboard(user: dict = Depends(get_current_user)):
                    "total_earned": wallet["total_earned"], "total_withdrawn": wallet["total_withdrawn"]},
         "stats": {"total_income": total_income, "today_income": today_income, "total_orders": total_orders,
                   "referral_count": ref_count, "sales_count": sales_count,
-                  "pending_commission": round(pending_comm, 2), "referral_commission": round(referral_comm, 2),
-                  "legacy_team_commission": round(legacy_team, 2)},
+                  "pending_commission": round(pending_comm, 2),
+                  "purchase_benefit": purchase_benefit, "referral_commission": link_commission,
+                  "earlier_rules": {"direct_sale": earlier_direct, "inviter_referral": earlier_referral, "team": legacy_team},
+                  "legacy_team_commission": legacy_team},
         "badge": await __import__("badges").monthly_badge(user["id"]),
-        "plan": {"direct_pct": settings.get("commission_direct_pct", 30.0),
-                 "referral_pct": settings.get("commission_referral_pct", 10.0),
-                 "team_commission": "retired",
+        "plan": {"direct_pct": settings.get("commission_direct_pct", 30.0),       # v2: direct-purchase benefit on own purchases
+                 "referral_pct": settings.get("commission_referral_pct", 10.0),   # v2: referral commission on link sales
+                 "model": "v2", "inviter_commission": "none", "team_commission": "retired",
                  "return_window_days": settings.get("return_window_days", 7),
                  "point_value": settings.get("point_value", 1.0),
                  "withdrawal_enabled": settings.get("points_withdrawal_enabled", True)},

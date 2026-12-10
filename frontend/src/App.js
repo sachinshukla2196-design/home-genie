@@ -36,6 +36,9 @@ import Studio from "@/pages/Studio";
 import Learn from "@/pages/Learn";
 import ShareLanding from "@/pages/ShareLanding";
 import AdminMarketing from "@/pages/admin/AdminMarketing";
+import AdminRewards from "@/pages/admin/AdminRewards";
+import AdminVendorPromotions from "@/pages/admin/AdminVendorPromotions";
+import VendorPromotions from "@/pages/vendor/VendorPromotions";
 import Notifications from "@/pages/Notifications";
 import Profile from "@/pages/Profile";
 import Rewards from "@/pages/Rewards";
@@ -179,6 +182,8 @@ function AppRoutes() {
                   <Route path="order-ops" element={<Navigate to="/admin/orders" replace />} />
                   <Route path="merchandising" element={<AdminMerchandising />} />
                   <Route path="marketing" element={<AdminMarketing />} />
+                  <Route path="rewards" element={<AdminRewards />} />
+                  <Route path="vendor-promotions" element={<AdminVendorPromotions />} />
                   <Route path="orders/:id" element={<AdminOrderDetail />} />
                   <Route path="catalogue/studio/:draftId" element={<AdminCatalogueStudio />} />
                   <Route path="orders" element={<AdminOrderOps />} />
@@ -220,6 +225,7 @@ function AppRoutes() {
                   <Route path="analytics" element={<VendorGate><VendorAnalytics /></VendorGate>} />
                   <Route path="reports" element={<VendorGate><VendorReports /></VendorGate>} />
                   <Route path="advancement" element={<VendorGate><VendorAdvancement /></VendorGate>} />
+                  <Route path="promotions" element={<VendorGate><VendorPromotions /></VendorGate>} />
                   <Route path="finance" element={<VendorGate><VendorFinance /></VendorGate>} />
                   <Route path="earnings" element={<VendorGate><VendorEarnings /></VendorGate>} />
                   <Route path="terms" element={<VendorGate><VendorTerms /></VendorGate>} />
