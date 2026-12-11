@@ -38,10 +38,20 @@ async def my_commission_statement(user: dict = Depends(get_current_user)):
     from money import paise_to_float
     rows = await db.commissions.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(500)
     orders = {o["id"]: o for o in await db.orders.find({"id": {"$in": list({r["order_id"] for r in rows})}}, {"_id": 0}).to_list(None)}
+    from hg_admin import state_of
     items, totals = [], {"earned_paise": 0, "reversed_paise": 0, "released_paise": 0, "pending_paise": 0}
+    legacy_team_held = 0
     for r in rows:
         amt, rev = paise_of(r, "amount_paise", "amount"), paise_of(r, "reversed_paise", "reversed_amount")   # C-21: legacy rows
         released = bool(r.get("released_at"))
+        if r.get("type") == "COMMISSION_TEAM" and not released:
+            # Work order 2026-12-11: retired team records still held are history, never counted as current or pending earnings
+            legacy_team_held += 0 if r.get("status") == "REVERSED" else max(amt - rev, 0)
+            items.append({"id": r["id"], "order_number": r.get("order_number"), "type": r.get("type"), "status": r.get("status"),
+                          "state": state_of(r), "legacy": True, "percent": r.get("percent"), "amount_paise": amt, "reversed_paise": rev,
+                          "net_paise": max(amt - rev, 0), "net": paise_to_float(max(amt - rev, 0)), "created_at": r.get("created_at"),
+                          "released_at": None, "held_because": "retired_team_record", "reversal_reasons": [], "lines": []})
+            continue
         hold = None if released or r.get("status") == "REVERSED" else await payout_block(orders.get(r["order_id"]), hold_days=r.get("release_after_days") or 0)
         net = max(amt - rev, 0)
         totals["earned_paise"] += amt
@@ -57,8 +67,14 @@ async def my_commission_statement(user: dict = Depends(get_current_user)):
                       "percent": r.get("percent"), "base_paise": paise_of(r, "base_paise", "base_amount") if (r.get("base_paise") or r.get("base_amount")) else None,
                       "amount_paise": amt, "reversed_paise": rev, "net_paise": net, "net": paise_to_float(net),
                       "created_at": r.get("created_at"), "released_at": r.get("released_at"), "held_because": hold,
+                      "state": state_of(r), "legacy": r.get("type") in ("COMMISSION_DIRECT", "COMMISSION_REFERRAL", "COMMISSION_TEAM"),
+                      "lines": r.get("lines") or [],
                       "reversal_reasons": reasons or (["Order cancelled or refunded"] if rev else [])})
-    return {"items": items, **totals, **{k[:-6]: paise_to_float(v) for k, v in totals.items()}}
+    return {"items": items, **totals, **{k[:-6]: paise_to_float(v) for k, v in totals.items()},
+            "legacy_team_held_paise": legacy_team_held,
+            "states": {"pending": "Credited as pending points; waits for delivery and the return window",
+                       "finalized": "Released to your available points", "reversed": "Reversed after a refund or cancellation",
+                       "on_hold": "Held"}}
 
 
 @router.get("/wallet/transactions")
@@ -69,16 +85,15 @@ async def wallet_txns(user: dict = Depends(get_current_user)):
 # ---------------- Referral ----------------
 @router.get("/referral")
 async def referral_info(user: dict = Depends(get_current_user)):
+    """The member's sharing code (it still works as a legacy ?ref= product-sharing link of an ACTIVE HomeGenie). Owner work order
+    2026-12-11: invitations / recruitment are retired, so no count of invited or "active" people is returned any more."""
     settings = await get_settings()
-    count = await db.referral_relationships.count_documents({"sponsor_id": user["id"]})
-    active = await db.users.count_documents({"sponsor_user_id": user["id"], "status": "green"})
     return {
         "distributor_id": user.get("distributor_id"),
         "referral_code": user.get("distributor_id"),
         "eligible": user.get("role") == "distributor" and user.get("status") == "green",
-        "direct_pct": settings.get("commission_direct_pct", 30.0),
-        "total_referrals": count,
-        "active_referrals": active,
+        "referral_pct": settings.get("commission_referral_pct", 10.0),
+        "invitations_retired": True,
     }
 
 
@@ -345,7 +360,6 @@ async def dashboard(user: dict = Depends(get_current_user)):
         if (c.get("created_at") or "")[:10] == today:
             today_income += c.get("amount", 0.0)
 
-    ref_count = await db.referral_relationships.count_documents({"sponsor_id": user["id"]})
     sales_count = await db.orders.count_documents({"seller_user_id": user["id"], "payment_status": "paid"})
     pending_comm = sum(c.get("amount", 0.0) for c in commissions if c.get("status") == "PENDING")
     # commission model v2 (2026-12-10): each kind is shown on its own, never mixed with records under the earlier rules
@@ -372,7 +386,7 @@ async def dashboard(user: dict = Depends(get_current_user)):
         "wallet": {"available_balance": wallet["available_balance"], "pending_balance": wallet["pending_balance"],
                    "total_earned": wallet["total_earned"], "total_withdrawn": wallet["total_withdrawn"]},
         "stats": {"total_income": total_income, "today_income": today_income, "total_orders": total_orders,
-                  "referral_count": ref_count, "sales_count": sales_count,
+                  "sales_count": sales_count,                    # no count of invited people (recruitment retired)
                   "pending_commission": round(pending_comm, 2),
                   "purchase_benefit": purchase_benefit, "referral_commission": link_commission,
                   "earlier_rules": {"direct_sale": earlier_direct, "inviter_referral": earlier_referral, "team": legacy_team},

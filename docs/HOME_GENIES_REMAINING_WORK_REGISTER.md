@@ -531,3 +531,13 @@ Architecture: [HOME_GENIES_COMMISSION_CORRECTION_AND_MARKETPLACE_ALIGNMENT.md](H
 | CC-R7 | Replace the demo illustrations with real, licensed product photography before any live listing. The demo GST uses the form default of 5 %; real rates come from vendors and the tax adviser. | Content | — |
 | CC-R8 | Staging run of the index step and a full manual pass of the HomeGenie panel on real devices (low-end Android, Hindi) | Verification | Staging access |
 | CC-R9 | Optional: exclude `public/demo/` from production builds | Dev | — |
+
+## Final model + Shop (2026-12-11, uncommitted)
+- Done: public Shop and product page, retired inviter structure in the UI / API, read-only HomeGenie earnings admin, legacy
+  inventory tools, 32-product demo catalogue with 20 scenarios in `hg_local_demo_test`.
+- Waiting for the owner: OD-COMM-02, OD-COMM-03, OD-LEG-01, OD-LEG-02 (plus OD-ATTR-01, OD-ATTR-02 expiry, OD-ALIGN-03, OD-ATTR-04,
+  OD-ALIGN-04, OD-P08-02).
+- To do after a decision: run the legacy inventory on a restored production backup; any legacy deletion only through a backed-up,
+  separately approved migration; real product photography before any live listing replaces the demo illustrations.
+- Not done: guest checkout (by design checkout needs an account); price-range slider (min / max inputs are used); ratings and reviews
+  (none exist — not shown).

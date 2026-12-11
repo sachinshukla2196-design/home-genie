@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { API } from "@/lib/api";
+import { useI18n } from "@/context/I18nContext";
 
 const KEY = "hg_recent_products";
 const money = (v) => `₹${Number(v || 0).toLocaleString("en-IN")}`;
@@ -13,7 +14,7 @@ export function rememberView(id) {
   } catch { /* storage unavailable: nothing to remember */ }
 }
 
-function Strip({ title, items, testid }) {
+function Strip({ title, items, testid, base }) {
   const navigate = useNavigate();
   if (!items || items.length === 0) return null;
   return (
@@ -21,8 +22,8 @@ function Strip({ title, items, testid }) {
       <h2 className="mb-2 font-display text-lg font-semibold text-ink">{title}</h2>
       <div className="no-scrollbar -mx-4 flex gap-3 overflow-x-auto px-4 pb-1">
         {items.map((p) => (
-          <button key={p.id} onClick={() => navigate(`/app/products/${p.id}`)} className="hg-card w-36 shrink-0 overflow-hidden text-left sm:w-44">
-            {p.images?.[0] ? <img src={p.images[0]} alt={p.name} className="aspect-square w-full object-cover" loading="lazy" /> : <div className="aspect-square w-full bg-brand-50" />}
+          <button key={p.id} onClick={() => navigate(`${base}/${p.id}`)} className="hg-card w-36 shrink-0 overflow-hidden text-left sm:w-44">
+            {p.images?.[0] ? <img src={p.images[0]} alt={(p.image_alt && p.image_alt[p.images[0]]) || p.name} className="aspect-square w-full object-cover" loading="lazy" /> : <div className="aspect-square w-full bg-brand-50" />}
             <div className="p-2.5"><div className="line-clamp-2 text-sm font-medium text-ink">{p.name}</div><div className="mt-1 font-display font-semibold">{money(p.selling_price)}</div></div>
           </button>
         ))}
@@ -32,7 +33,8 @@ function Strip({ title, items, testid }) {
 }
 
 /** Batch 13, Phase 11: related products (same sub-category / category, on sale) and recently viewed (only products still on sale). */
-export function RelatedProducts({ productId }) {
+export function RelatedProducts({ productId, base = "/app/products" }) {
+  const { t } = useI18n();
   const [related, setRelated] = useState([]);
   const [recent, setRecent] = useState([]);
   useEffect(() => {
@@ -44,8 +46,8 @@ export function RelatedProducts({ productId }) {
   }, [productId]);
   return (
     <div className="space-y-5">
-      <Strip title="You may also like" items={related} testid="related-products" />
-      <Strip title="Recently viewed" items={recent} testid="recent-products" />
+      <Strip title={t("shop.related")} items={related} testid="related-products" base={base} />
+      <Strip title={t("shop.recent")} items={recent} testid="recent-products" base={base} />
     </div>
   );
 }

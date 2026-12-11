@@ -63,8 +63,9 @@ export default function Landing() {
 
   const name = (p) => (lang === "hi" && p.name_hi ? p.name_hi : p.name);
   const join = () => navigate(user ? homeRouteFor(user) : "/register");
-  const shop = () => navigate(user ? "/app/products" : "/login");
-  const NAV = [["#top", HomeIcon, t("lp.nav.home")], ["#categories", ShoppingBag, t("lp.nav.shop")], ["#how-it-works", Coins, t("lp.nav.earn")],
+  const shop = () => navigate("/shop");
+  // the SHOP button (beside the language switch) opens the shop, so the section links no longer need their own "Shop" entry
+  const NAV = [["#top", HomeIcon, t("lp.nav.home")], ["#how-it-works", Coins, t("lp.nav.earn")],
                ["#about", Users, t("lp.nav.business")], ["#faq", Headphones, t("lp.nav.support")]];
 
   return (
@@ -72,23 +73,26 @@ export default function Landing() {
       {/* ---------- Header ---------- */}
       <header className="sticky top-0 z-40 border-b border-[#C9A13B]/20 bg-[#FBF6EC]/90 backdrop-blur-md" style={{ top: "env(safe-area-inset-top, 0px)" }}>
         <div className="mx-auto flex h-[72px] max-w-6xl items-center justify-between gap-2 px-4 sm:px-6">
-          <Link to="/" aria-label="HOME GENIES home" data-testid="header-logo"><Logo size="md" className="hidden sm:inline-flex" /><Logo size="sm" className="sm:hidden" tagline={false} /></Link>
+          <Link to="/" aria-label="HOME GENIES home" data-testid="header-logo"><Logo size="md" className="hidden sm:inline-flex" /><Logo size="sm" className="sm:hidden" showText={false} /></Link>
           <nav className="hidden items-center gap-1 lg:flex" aria-label="Sections">
             {NAV.map(([href, Icon, label], i) => (
-              <a key={href} href={href} className={`inline-flex h-10 items-center gap-1.5 rounded-full px-3.5 text-sm font-medium transition-colors ${i === 0 ? "bg-[#3B2417] text-[#FBF1DA] shadow-md" : "text-[#3B2417] hover:bg-[#F4E6C6]"}`}>
+              <a key={href} href={href} className={`inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-sm font-medium transition-colors ${i === 0 ? "bg-[#3B2417] text-[#FBF1DA] shadow-md" : "text-[#3B2417] hover:bg-[#F4E6C6]"}`}>
                 <Icon size={15} aria-hidden /> {label}
               </a>
             ))}
           </nav>
           <div className="flex items-center gap-1.5 sm:gap-2.5">
             <LanguageSwitcher />
+            <Link to="/shop" aria-label={t("shop.openShop")} className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[#3B2417] px-3.5 text-sm font-bold tracking-[0.08em] text-[#FBF1DA] shadow-md transition hover:bg-[#2B1A10] sm:px-4" data-testid="header-shop">
+              <ShoppingBag size={15} aria-hidden /><span>{t("shop.button")}</span>
+            </Link>
             {(user?.role === "vendor" || user?.role === "vendor_staff") && (
               <Link to="/vendor" className="hidden h-10 items-center rounded-full border-[1.5px] border-[#C9A13B] bg-[#FFFDF8] px-4 text-sm font-semibold text-[#3B2417] sm:inline-flex" data-testid="header-vendor-panel">{t("vp.portal")}</Link>
             )}
             <Link to="/login" className="inline-flex h-10 items-center gap-1.5 rounded-full border-[1.5px] border-[#3B2417]/70 bg-[#FFFDF8] px-4 text-sm font-semibold text-[#3B2417] transition hover:bg-[#F4E6C6]" data-testid="header-login">
               <LogIn size={15} className="sm:hidden" aria-hidden /><span>{t("lp.nav.login")}</span>
             </Link>
-            <button type="button" onClick={join} className="hg-btn hidden h-10 items-center rounded-full px-4 text-sm font-semibold sm:inline-flex" data-testid="header-join">{t("lp.nav.join")}</button>
+            <button type="button" onClick={join} className="hg-btn hidden h-10 items-center whitespace-nowrap rounded-full px-4 text-sm font-semibold sm:inline-flex" data-testid="header-join">{t("lp.nav.join")}</button>
           </div>
         </div>
       </header>
@@ -168,7 +172,7 @@ export default function Landing() {
             {products.map((p) => {
               const off = p.mrp > p.selling_price ? Math.round((1 - p.selling_price / p.mrp) * 100) : 0;
               return (
-                <StaggerItem as="button" key={p.id} {...pressable} onClick={() => navigate("/login")} className="hg-card hg-lift group overflow-hidden text-left">
+                <StaggerItem as="button" key={p.id} {...pressable} onClick={() => navigate(`/shop/${p.id}`)} className="hg-card hg-lift group overflow-hidden text-left">
                   <div className="relative aspect-square overflow-hidden bg-brand-50">
                     {p.images?.[0] && <img src={p.images[0]} alt={name(p)} loading="lazy" className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-110" />}
                     {off > 0 && <span className="hg-off-badge absolute right-2.5 top-2.5 rounded-lg px-2 py-0.5 text-xs font-bold">-{off}%</span>}

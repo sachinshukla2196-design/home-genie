@@ -70,10 +70,16 @@ def _valid_email(e: str) -> bool:
     return bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", (e or "").strip()))
 
 
+# Owner work order 2026-12-11 (final business model): HOME GENIES is not a recruitment scheme. A new account records NO inviter /
+# sponsor, no referral relationship is created and nobody is notified that "a referral joined". A referral / sponsor ID sent by an
+# older form or link is accepted and IGNORED (never an error, never stored). Links recorded before this change are history only.
+INVITER_LINKS_RETIRED = True
+
+
 async def _find_referrer(sid_raw: str) -> tuple:
-    """Referral is OPTIONAL. Blank -> (None, None): no sponsor, no default. Given -> it must be an active admin
-    code or an active member, and is returned as (sponsor, code). Read-only: the code's use counter is incremented
-    by the caller only when an account is actually created."""
+    """Retired (see INVITER_LINKS_RETIRED): always (None, None). The previous lookup is kept below for reference only."""
+    if INVITER_LINKS_RETIRED:
+        return None, None
     sid = (sid_raw or "").strip().upper()
     if not sid:
         return None, None
@@ -226,7 +232,7 @@ async def register_request(body: RegRequestBody, request: Request):
         "google_linked": bool(body.google_verified),
         "address": body.address.strip(), "state": body.state.strip(),
         "city": body.city.strip(), "pincode": body.pincode.strip(),
-        "sponsor_id": (body.sponsor_id or "").strip().upper() or None,
+        "sponsor_id": None,                        # inviter links retired (INVITER_LINKS_RETIRED)
         "aadhaar_number": body.aadhaar_number.strip(),
         "status": "pending", "created_at": now_iso(),
     }

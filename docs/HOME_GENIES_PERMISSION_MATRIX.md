@@ -304,3 +304,18 @@ The full table is in [HOME_GENIES_COMMISSION_CORRECTION_AND_MARKETPLACE_ALIGNMEN
   - Approve: `super_admin`, `accounts_admin`.
   - Reject, request changes and create the campaign draft: those plus `admin`.
 - Every rule is enforced server-side. The UI hides actions a role cannot take, but it is not the control.
+
+## 18. Final business model + Shop work order (2026-12-11, uncommitted) — new endpoints, no role added or broadened
+- Public, read-only (no sign-in): `GET /api/catalog/tree` (categories, sub-categories and counts of products on sale) and
+  `GET /api/promotions/for-product/{id}` (live, published, coupon-less campaigns covering the product; 404 if the product is not on
+  sale). Like the other catalogue endpoints they return only approved products on sale. The `/shop` and `/shop/:id` pages are public;
+  the cart stays on the device and checkout still needs a signed-in account (`/login?next=/app/cart`, internal paths only).
+- `GET /api/admin/homegenie/commissions` and `/winners`: `super_admin`, `admin`, `accounts_admin` (`hg_admin.READ_ROLES`).
+  `support_admin` is refused. Read-only.
+- `GET /api/admin/homegenie/legacy-inventory`: finance roles only (`super_admin`, `accounts_admin`). Read-only.
+- No endpoint credits, releases, reverses, cancels or deletes anything. Two-person controls are unchanged (refund confirmation by a
+  different finance admin, reductions, write-offs, withdrawals, settlements, campaign approval).
+- Removed from the member app: the Invite page (`/app/referral` now redirects to Share & Sell) and the registration inviter field.
+  `GET /api/referral` no longer returns invitation counts. Registration routes ignore any inviter code.
+- There is no demo seeding endpoint: the demo is seeded only by the command-line script against a `*_demo_test` database on the
+  local test MongoDB.

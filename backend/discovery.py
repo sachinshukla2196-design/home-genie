@@ -4,7 +4,14 @@ returns the shop projection (P_SHOP), so nothing that is not for sale, and no in
 
 Text search uses the `products_text` index ($text, weighted: name > brand / keywords > sub-category > short description); filters
 use the `products_shop_category_price` index. No external search service is used.
+
+Shop page (owner work order 2026-12-11): when the word search finds nothing (a partial word, a SKU, a colour, a category name or a
+phrase from the full description), the same query falls back to an escaped case-insensitive "contains" match over name, description,
+category, sub-category, SKU (product and variant), brand, keywords and the filterable attributes. `sort=featured` puts products the
+admin has placed in a LIVE "Featured products" merchandising section first (in that order), then in-stock, then newest - no invented
+popularity. `GET /catalog/tree` gives the sidebar: the four pillars with their sub-categories and live product counts.
 """
+import re
 from typing import List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -12,8 +19,12 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from core import db
 
 router = APIRouter(prefix="/api", tags=["discovery"])
-SORTS = {"relevance": None, "newest": [("created_at", -1)], "price_asc": [("selling_price", 1)], "price_desc": [("selling_price", -1)],
-         "name": [("name", 1)]}
+SORTS = {"relevance": None, "featured": None, "newest": [("created_at", -1)], "price_asc": [("selling_price", 1)],
+         "price_desc": [("selling_price", -1)], "name": [("name", 1)]}
+# Attributes a shopper can filter on (product attributes, and the same keys on variants)
+FACET_KEYS = ("colour", "fabric", "pattern", "material", "occasion", "gender", "fit", "size", "skin_type", "hair_type", "product_type")
+CONTAINS_FIELDS = ("name", "name_hi", "description", "short_description", "category", "subcategory", "sku", "variants.sku", "brand",
+                   "keywords") + tuple(f"attributes.{k}" for k in FACET_KEYS) + tuple(f"variants.attributes.{k}" for k in ("colour", "size", "shade"))
 MAX_PAGE = 48
 
 
@@ -22,10 +33,11 @@ def _base() -> dict:
     return dict(SHOP_VISIBLE)
 
 
-def _attr_filters(request: Request) -> dict:
-    """`attr.<key>=value` query parameters (repeatable, any-of) -> attribute filters on keys the catalogue knows."""
-    from catalogue import ATTRIBUTE_SPECS
-    known = {k for spec in ATTRIBUTE_SPECS.values() for k in spec}
+def _attr_filters(request: Request) -> list:
+    """`attr.<key>=value` query parameters (repeatable, any-of) -> attribute filters on keys the catalogue knows. A value matches
+    the product's own attribute or any of its variants' (e.g. a size that exists as a variant)."""
+    from catalogue import ATTRIBUTE_SPECS, VARIANT_ATTRIBUTES
+    known = {k for spec in ATTRIBUTE_SPECS.values() for k in spec} | set(VARIANT_ATTRIBUTES)
     out = {}
     for k, v in request.query_params.multi_items():
         if not k.startswith("attr."):
@@ -33,8 +45,26 @@ def _attr_filters(request: Request) -> dict:
         key = k[5:]
         if key not in known:
             raise HTTPException(status_code=400, detail=f"Unknown filter '{key}'.")
-        out.setdefault(f"attributes.{key}", []).append(v[:60])
-    return {k: {"$in": v} for k, v in out.items()}
+        out.setdefault(key, []).append(v[:60])
+    return [{"$or": [{f"attributes.{k}": {"$in": v}}, {f"variants.attributes.{k}": {"$in": v}}]} for k, v in out.items()]
+
+
+def _contains(text: str) -> dict:
+    from pagination import text_filter
+    tf = text_filter(text)
+    return {"$or": [{f: tf} for f in CONTAINS_FIELDS]}
+
+
+async def _featured_ids() -> list:
+    """Product ids of LIVE 'featured_products' merchandising sections, in section and pick order."""
+    from merchandising import _live_filter
+    from datetime import datetime, timezone
+    rows = await db.merch_sections.find({**_live_filter(datetime.now(timezone.utc).isoformat()), "kind": "featured_products"},
+                                        {"_id": 0, "product_ids": 1}).sort([("position", 1), ("created_at", 1)]).to_list(30)
+    out = []
+    for r in rows:
+        out += [i for i in (r.get("product_ids") or []) if i not in out]
+    return out
 
 
 @router.get("/catalog/search")
@@ -44,7 +74,7 @@ async def search(request: Request, q: Optional[str] = None, category: Optional[s
     from shop_routes import P_SHOP
     from pagination import page_meta
     if sort not in SORTS:
-        raise HTTPException(status_code=400, detail="sort must be relevance, newest, price_asc, price_desc or name.")
+        raise HTTPException(status_code=400, detail="sort must be relevance, featured, newest, price_asc, price_desc or name.")
     page, page_size = max(int(page or 1), 1), min(max(int(page_size or 24), 1), MAX_PAGE)
     flt = _base()
     if category:
@@ -62,19 +92,66 @@ async def search(request: Request, q: Optional[str] = None, category: Optional[s
         flt["selling_price"] = price
     if in_stock:
         flt["stock"] = {"$gt": 0}
-    flt.update(_attr_filters(request))
+    attrs = _attr_filters(request)
+    if attrs:
+        flt["$and"] = attrs
     text = (q or "").strip()[:80]
     proj = dict(P_SHOP)
+    match = None
     if text:
-        flt["$text"] = {"$search": text}
-        proj = {**proj, "score": {"$meta": "textScore"}}
-    total = await db.products.count_documents(flt)
-    order = SORTS[sort] or ([("score", {"$meta": "textScore"})] if text else [("created_at", -1)])
-    cur = db.products.find(flt, proj).sort(order + [("id", 1)]).skip((page - 1) * page_size).limit(page_size)
-    items = await cur.to_list(page_size)
+        sku_q = None
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\-]{1,39}", text) and any(ch.isdigit() for ch in text):
+            rx = {"$regex": f"^{re.escape(text)}$", "$options": "i"}
+            sku_q = {"$or": [{"sku": rx}, {"variants.sku": rx}]}           # an exact SKU wins over word matches on its parts
+        total = await db.products.count_documents({**flt, **sku_q}) if sku_q else 0
+        if total:
+            match = "sku"
+            flt.update(sku_q)
+        elif (total := await db.products.count_documents({**flt, "$text": {"$search": text}})):
+            match = "words"
+            flt["$text"] = {"$search": text}
+            proj = {**proj, "score": {"$meta": "textScore"}}
+        else:                                   # partial word, SKU, colour, category or description phrase
+            match = "contains"
+            flt["$and"] = flt.get("$and", []) + [_contains(text)]
+            total = await db.products.count_documents(flt)
+    else:
+        total = await db.products.count_documents(flt)
+    skip = (page - 1) * page_size
+    if sort == "featured":
+        ids = await _featured_ids()
+        pipe = [{"$match": flt}, {"$addFields": {"_feat": {"$indexOfArray": [ids, "$id"]}}},
+                {"$addFields": {"_feat": {"$cond": [{"$lt": ["$_feat", 0]}, 10 ** 6, "$_feat"]}, "_in": {"$cond": [{"$gt": ["$stock", 0]}, 0, 1]}}},
+                {"$sort": {"_feat": 1, "_in": 1, "created_at": -1, "id": 1}}, {"$skip": skip}, {"$limit": page_size},
+                {"$project": {k: v for k, v in proj.items() if k != "score"}}]
+        items = [{k: v for k, v in it.items() if k not in ("_feat", "_in")} for it in await db.products.aggregate(pipe).to_list(page_size)]
+    else:
+        order = SORTS[sort] or ([("score", {"$meta": "textScore"})] if match == "words" else [("created_at", -1)])
+        cur = db.products.find(flt, proj).sort(order + [("id", 1)]).skip(skip).limit(page_size)
+        items = await cur.to_list(page_size)
     for it in items:
         it.pop("score", None)
-    return {"items": items, **page_meta(total, page, page_size), "sort": sort}
+    return {"items": items, **page_meta(total, page, page_size), "sort": sort, "match": match}
+
+
+@router.get("/catalog/tree")
+async def tree():
+    """The shop sidebar: every pillar with its sub-categories and the number of products on sale in each (zero counts included
+    for pillars, so the four always show)."""
+    from catalogue import PILLARS
+    rows = await db.products.aggregate([{"$match": _base()},
+                                        {"$group": {"_id": {"c": "$category", "s": "$subcategory"}, "n": {"$sum": 1}}}]).to_list(500)
+    out = {c: {"category": c, "count": 0, "subcategories": []} for c in PILLARS}
+    for r in rows:
+        c, sub = r["_id"].get("c"), r["_id"].get("s")
+        if c not in out:
+            continue
+        out[c]["count"] += r["n"]
+        if sub:
+            out[c]["subcategories"].append({"name": sub, "count": r["n"]})
+    for v in out.values():
+        v["subcategories"].sort(key=lambda x: x["name"])
+    return {"categories": list(out.values()), "total": sum(v["count"] for v in out.values())}
 
 
 @router.get("/catalog/facets")
@@ -88,15 +165,14 @@ async def facets(category: Optional[str] = None):
         {"$group": {"_id": None, "min": {"$min": "$selling_price"}, "max": {"$max": "$selling_price"},
                     "brands": {"$addToSet": "$brand"}, "subs": {"$addToSet": "$subcategory"}, "n": {"$sum": 1}}}]).to_list(1)
     attrs = {}
-    if category:
-        from catalogue_templates import TEMPLATES
-        keys = [f["key"] for g in (TEMPLATES.get(category) or {}).get("groups", []) for f in g["fields"] if f["type"] in ("select", "text", "multi")
-                and f["key"] in ("colour", "fabric", "pattern", "material", "occasion", "gender", "fit", "skin_type", "product_type")]
-        for k in keys:
-            vals = await db.products.distinct(f"attributes.{k}", match)
-            vals = sorted({v for v in vals if isinstance(v, str) and v.strip()})[:30]
-            if vals:
-                attrs[k] = vals
+    from catalogue_templates import TEMPLATES
+    keys = ([f["key"] for g in (TEMPLATES.get(category) or {}).get("groups", []) for f in g["fields"] if f["type"] in ("select", "text", "multi")
+             and f["key"] in FACET_KEYS] if category else list(FACET_KEYS))     # the whole shop: the shared keys (colour, size, ...)
+    for k in keys:
+        vals = await db.products.distinct(f"attributes.{k}", match) + await db.products.distinct(f"variants.attributes.{k}", match)
+        vals = sorted({v for v in vals if isinstance(v, str) and v.strip()})[:30]
+        if vals:
+            attrs[k] = vals
     r = rows[0] if rows else {"min": None, "max": None, "brands": [], "subs": [], "n": 0}
     return {"count": r["n"], "price": {"min": r["min"], "max": r["max"]},
             "brands": sorted(b for b in r["brands"] if b)[:50], "subcategories": sorted(s for s in r["subs"] if s), "attributes": attrs}

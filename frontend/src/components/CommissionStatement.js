@@ -20,6 +20,7 @@ const HOLD = {
 
 /** The commission's real financial state (Batch 12, audit C-15) - never the member's red/green status. */
 export function commissionState(r) {
+  if (r.held_because === "retired_team_record") return { label: "Retired record (history)", tone: "bg-brand-50 text-muted2 ring-brand-100" };
   if (r.status === "REVERSED") return { label: "Reversed", tone: "bg-danger/10 text-danger ring-danger/25" };
   if (r.released_at) return { label: r.reversed_paise > 0 ? "Released (part reversed)" : "Released", tone: "bg-hg-success/15 text-hg-success ring-hg-success/30" };
   if (r.status === "HELD") return { label: "On hold", tone: "bg-danger/10 text-danger ring-danger/25" };
@@ -28,6 +29,7 @@ export function commissionState(r) {
 }
 
 function note(r) {
+  if (r.held_because === "retired_team_record") return "Earlier team rule, retired. Kept for history; not counted in your earnings.";
   if (r.status === "REVERSED" || r.reversed_paise > 0) {
     const why = (r.reversal_reasons || []).join("; ") || "Order cancelled or refunded";
     if (r.status === "REVERSED") return `Reversed: ${why}`;
@@ -39,6 +41,22 @@ function note(r) {
 }
 
 const basis = (r) => (r.base_paise != null && r.percent != null ? `${r.percent}% of ${rupees(r.base_paise)}` : "—");
+
+/** Work order 2026-12-11: the product-wise view of one commission (informational; the amount is decided on the order). */
+function Lines({ r }) {
+  if (!(r.lines || []).length) return null;
+  return (
+    <details className="mt-1.5 text-xs" data-testid="commission-lines">
+      <summary className="cursor-pointer font-medium text-hg-violet">By product ({r.lines.length})</summary>
+      <ul className="mt-1 space-y-0.5">
+        {r.lines.map((ln, i) => (
+          <li key={`${ln.product_id}-${i}`} className="flex justify-between gap-3"><span className="min-w-0 truncate">{ln.name}{ln.variant_sku ? ` (${ln.variant_sku})` : ""} × {ln.quantity}</span>
+            <span className="tabular-nums text-ink">{rupees(ln.amount_paise)}</span></li>
+        ))}
+      </ul>
+    </details>
+  );
+}
 
 function Chip({ r }) {
   const s = commissionState(r);
@@ -60,7 +78,8 @@ export function CommissionStatement() {
               <div key={l} className="hg-tile rounded-xl p-3"><div className="text-xs text-muted2">{l}</div><div className="font-display text-lg font-semibold tabular-nums text-ink">{rupees(v)}</div></div>
             ))}
           </div>
-          <p className="mt-3 text-xs text-muted2">Commission is paid on genuine sales only. It is calculated on the price before GST and becomes available after the order is delivered and the return window has passed. Cancelled or returned sales are reversed.</p>
+          <p className="mt-3 text-xs text-muted2">Commission is paid on genuine sales only. It is calculated on the price before GST and becomes available after the order is delivered and the return window has passed. Cancelled or returned sales are reversed. Released commission becomes part of your available points; money is paid out only through an approved withdrawal.</p>
+          {d.legacy_team_held_paise > 0 && <p className="mt-1 text-xs text-muted2" data-testid="statement-legacy-team">Earlier team-rule records ({rupees(d.legacy_team_held_paise)}) are retired and kept for history only. They are not counted above.</p>}
           {d.items.length === 0 ? <p className="mt-4 text-sm text-muted2">No commissions yet. Share products from the shop to start earning.</p> : (
             <>
               {/* phones: one card per line, so the reason is always visible */}
@@ -71,6 +90,7 @@ export function CommissionStatement() {
                     <div className="mt-1.5 flex items-center justify-between gap-2 text-muted2"><span>{TYPE[r.type] || r.type} · {basis(r)}</span>
                       <span className="font-display font-semibold tabular-nums text-ink">{rupees(r.net_paise)}</span></div>
                     <div className="mt-1.5 text-xs text-muted2">{note(r)}</div>
+                    <Lines r={r} />
                   </div>
                 ))}
               </div>
@@ -84,7 +104,7 @@ export function CommissionStatement() {
                       <td className="px-3 py-2.5 text-muted2">{basis(r)}</td>
                       <td className="px-3 py-2.5 tabular-nums">{rupees(r.net_paise)}</td>
                       <td className="px-3 py-2.5"><Chip r={r} /></td>
-                      <td className="px-5 py-2.5 text-xs text-muted2 sm:px-6">{note(r)}</td>
+                      <td className="px-5 py-2.5 text-xs text-muted2 sm:px-6">{note(r)}<Lines r={r} /></td>
                     </tr>))}
                   </tbody>
                 </table>

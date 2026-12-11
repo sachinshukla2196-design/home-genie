@@ -23,6 +23,7 @@ import Register from "@/pages/Register";
 import { LoginOtp, ForgotPassword } from "@/pages/AuthExtras";
 import Dashboard from "@/pages/Dashboard";
 import Products from "@/pages/Products";
+import Shop, { ShopProduct } from "@/pages/Shop";
 import ProductDetail from "@/pages/ProductDetail";
 import Cart from "@/pages/Cart";
 import Checkout from "@/pages/Checkout";
@@ -31,12 +32,12 @@ import PaymentCancel from "@/pages/PaymentCancel";
 import Orders from "@/pages/Orders";
 import OrderDetail from "@/pages/OrderDetail";
 import Wallet from "@/pages/Wallet";
-import Referral from "@/pages/Referral";
 import Studio from "@/pages/Studio";
 import Learn from "@/pages/Learn";
 import ShareLanding from "@/pages/ShareLanding";
 import AdminMarketing from "@/pages/admin/AdminMarketing";
 import AdminRewards from "@/pages/admin/AdminRewards";
+import AdminHomeGenie from "@/pages/admin/AdminHomeGenie";
 import AdminVendorPromotions from "@/pages/admin/AdminVendorPromotions";
 import VendorPromotions from "@/pages/vendor/VendorPromotions";
 import Notifications from "@/pages/Notifications";
@@ -149,6 +150,8 @@ function AppRoutes() {
                 <Route path="/forgot" element={<ForgotPassword />} />
                 <Route path="/legal/:slug" element={<Legal />} />
                 <Route path="/s/:code" element={<ShareLanding />} />
+                <Route path="/shop" element={<Shop />} />
+                <Route path="/shop/:id" element={<ShopProduct />} />
                 <Route path="/payment/success" element={<ProtectedRoute><PaymentSuccess /></ProtectedRoute>} />
                 <Route path="/payment/cancel" element={<ProtectedRoute><PaymentCancel /></ProtectedRoute>} />
 
@@ -165,7 +168,8 @@ function AppRoutes() {
                   <Route path="wallet" element={<MemberOnly><Wallet /></MemberOnly>} />
                   <Route path="withdrawals" element={<MemberOnly><Withdrawals /></MemberOnly>} />
                   <Route path="kyc" element={<MemberOnly><Kyc /></MemberOnly>} />
-                  <Route path="referral" element={<MemberOnly><Referral /></MemberOnly>} />
+                  {/* Work order 2026-12-11: the invitation page is retired with the inviter / team model; sharing lives in Share & Sell */}
+                  <Route path="referral" element={<Navigate to="/app/studio" replace />} />
                   <Route path="studio" element={<MemberOnly><Studio /></MemberOnly>} />
                   <Route path="wishlist" element={<Wishlist />} />
                   <Route path="addresses" element={<Addresses />} />
@@ -183,6 +187,7 @@ function AppRoutes() {
                   <Route path="merchandising" element={<AdminMerchandising />} />
                   <Route path="marketing" element={<AdminMarketing />} />
                   <Route path="rewards" element={<AdminRewards />} />
+                  <Route path="homegenie" element={<RoleGate set="hgEarnings" what="HomeGenie earnings"><AdminHomeGenie /></RoleGate>} />
                   <Route path="vendor-promotions" element={<AdminVendorPromotions />} />
                   <Route path="orders/:id" element={<AdminOrderDetail />} />
                   <Route path="catalogue/studio/:draftId" element={<AdminCatalogueStudio />} />

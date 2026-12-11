@@ -127,14 +127,17 @@ class TestRegistrationRequest:
             assert submit_request(client, mob, name="TEST_No Email").status_code == 200
             assert client.post(f"{API}/auth/login", json={"email": mob, "password": PW}).status_code == 200
 
-    def test_invalid_referral_is_refused_and_creates_nothing(self, client, admin):
+    def test_an_inviter_code_is_ignored(self, client, admin):
+        """Work order 2026-12-11 (Part 3): the inviter structure is retired - a referral code from an older link is ignored
+        (not refused, not stored), and the account is created without anybody above it."""
         mob = rand_mobile()
-        body = {"full_name": "TEST_Bad Ref", "mobile": mob, "password": PW, "confirm_password": PW,
+        body = {"full_name": "TEST_Old Ref", "mobile": mob, "password": PW, "confirm_password": PW,
                 "state": "Rajasthan", "city": "Jaipur", "pincode": "302001", "address": "1 Test Road",
                 "sponsor_id": "NOSUCH99"}
         r = client.post(f"{API}/auth/register-request", json=body)
-        assert r.status_code == 400 and "Invalid referral" in r.json()["detail"]
-        assert client.post(f"{API}/auth/login", json={"email": mob, "password": PW}).status_code == 401
+        assert r.status_code == 200, r.text
+        login = client.post(f"{API}/auth/login", json={"email": mob, "password": PW})
+        assert login.status_code == 200 and login.json()["user"].get("sponsor_id") is None
 
 
 # ---------- login by HomeGenie ID / mobile, admin safeguards ----------

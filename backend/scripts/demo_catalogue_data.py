@@ -1,11 +1,15 @@
-"""HOME GENIES demo catalogue (founder work order 2026-12-10, Part 9): 23 ILLUSTRATIVE products for the isolated demo only.
+"""HOME GENIES demo catalogue (founder work orders 2026-12-10 Part 9 and 2026-12-11 Part 4): 32 ILLUSTRATIVE products, 8 in each of the
+four categories, for the isolated demo only.
 
 - Names, prices and stock are illustrative demo values, not approved listings or commercial prices. `mrp` is the illustrative
   compare-at price; it is shown struck through only because the demo needs to show how a discount looks.
 - Sub-categories are the existing catalogue template choices (backend/catalogue_templates.py), so filters and the product form
   behave exactly as they do for live products.
-- Images are the original illustrations in frontend/public/demo/products/<slug>.webp (sources: frontend/demo-assets/products/*.svg,
-  drawn for this project; no third-party asset, no hotlink). Replace them with real photography before any live listing.
+- Images are the original illustrations in frontend/public/demo/products/<slug>.webp plus a close-up <slug>-detail.webp as the second
+  gallery image (sources: frontend/demo-assets/products/*.svg, drawn for this project - nine are recolour-ways made by
+  make_variants.py; no third-party asset, no hotlink). Replace them with real photography before any live listing.
+- ATTRIBUTES holds each product's category attributes (validated by the vendor API against catalogue.ATTRIBUTE_SPECS); colours
+  describe the illustration actually shown.
 - No medical, therapeutic or guaranteed-result claim is made for any beauty product.
 - GST uses the product form's default rate (5 %): tax rates for real listings come from the vendor and the tax adviser.
 """
@@ -20,8 +24,8 @@ PRODUCTS = [
      ["Soft cotton", "Easy to drape", "Blouse piece included"], []),
     ("printed-daily-wear-saree", "DEMO-SAR-002", "Printed Daily Wear Saree", "Sarees", "Printed", 749, 999, 35,
      ["printed saree", "daily wear"], "A lightweight printed saree in an all-over floral pattern for everyday use.",
-     ["Lightweight", "All-over print"], [{"sku": "DEMO-SAR-002-BLU", "attributes": {"colour": "Blue"}, "stock": 18},
-                                          {"sku": "DEMO-SAR-002-GRN", "attributes": {"colour": "Green"}, "stock": 17}]),
+     ["Lightweight", "All-over print"], [{"sku": "DEMO-SAR-002-MUS", "attributes": {"colour": "Mustard"}, "stock": 18},
+                                          {"sku": "DEMO-SAR-002-MAR", "attributes": {"colour": "Maroon"}, "stock": 17}]),
     ("soft-silk-festive-saree", "DEMO-SAR-003", "Soft Silk Festive Saree", "Sarees", "Silk", 2799, 3499, 20,
      ["silk saree", "festive", "occasion"], "A soft silk-finish saree with a contrast zari-style border for festive occasions.",
      ["Silk finish", "Contrast border", "Festive wear"], []),
@@ -31,6 +35,15 @@ PRODUCTS = [
     ("traditional-handloom-saree", "DEMO-SAR-005", "Traditional Handloom-Style Saree", "Sarees", "Handloom", 1899, 2399, 18,
      ["handloom style", "traditional saree"], "A traditional handloom-style saree with a checked body and temple-style border.",
      ["Handloom-style weave", "Temple-style border"], []),
+    ("georgette-party-saree", "DEMO-SAR-006", "Georgette Party Saree", "Sarees", "Georgette", 1699, 2199, 22,
+     ["georgette saree", "party wear", "dot print"], "A flowing georgette saree with an all-over dot print and a scalloped border for evening functions.",
+     ["Flowing drape", "Scalloped border", "Blouse piece included"], []),
+    ("banarasi-style-wedding-saree", "DEMO-SAR-007", "Banarasi-Style Wedding Saree", "Sarees", "Banarasi", 3999, 4999, 10,
+     ["banarasi style", "wedding saree", "zari"], "A rich Banarasi-style saree with a gold zari-style border and pallu for weddings and big occasions.",
+     ["Zari-style border", "Heavy pallu", "Wedding wear"], []),
+    ("linen-office-saree", "DEMO-SAR-008", "Linen Blend Office Saree", "Sarees", "Linen", 1399, 1799, 26,
+     ["linen saree", "office wear", "striped"], "A crisp linen-blend saree with fine stripes and a tasselled pallu, easy to wear to the office.",
+     ["Linen blend", "Fine stripes", "Tasselled pallu"], []),
     # ---------------------------------------------------------------- Fashion
     ("everyday-printed-kurti", "DEMO-FAS-001", "Everyday Printed Kurti", "Fashion Products", "Kurtas & sets", 649, 899, 50,
      ["kurti", "printed kurti", "daily wear"], "A straight-cut printed cotton kurti for daily wear.",
@@ -47,13 +60,22 @@ PRODUCTS = [
      ["earrings", "fashion jewellery"], "A pair of lightweight drop earrings in a gold-tone finish. Fashion jewellery.",
      ["Lightweight", "Gold-tone finish"], []),
     ("comfort-footwear", "DEMO-FAS-005", "Daily Wear Comfortable Footwear", "Fashion Products", "Footwear", 799, 1099, 36,
-     ["footwear", "sandals", "daily wear"], "Flat sandals with a cushioned footbed for everyday walking.",
+     ["footwear", "sandals", "daily wear"], "Flat embroidered juttis with a cushioned footbed for everyday walking.",
      ["Cushioned footbed", "Flat sole"], [{"sku": "DEMO-FAS-005-6", "attributes": {"size": "6"}, "stock": 12},
                                           {"sku": "DEMO-FAS-005-7", "attributes": {"size": "7"}, "stock": 12},
                                           {"sku": "DEMO-FAS-005-8", "attributes": {"size": "8"}, "stock": 12}]),
     ("fashion-combo-set", "DEMO-FAS-006", "Women's Fashion Combo Set", "Fashion Products", "Accessories", 999, 1399, 25,
      ["combo", "accessories", "gift set"], "A combo of a stole, a clutch and a pair of earrings in matching colours.",
      ["Three pieces", "Matching colours"], []),
+    ("green-printed-cotton-kurta", "DEMO-FAS-007", "Green Floral Cotton Kurta", "Fashion Products", "Kurtas & sets", 749, 999, 40,
+     ["kurta", "floral kurta", "cotton"], "A short cotton kurta with a small white floral print, a placket neckline and contrast trims.",
+     ["Pure cotton", "Contrast trims"], [{"sku": "DEMO-FAS-007-S", "attributes": {"size": "S"}, "stock": 10},
+                                         {"sku": "DEMO-FAS-007-M", "attributes": {"size": "M"}, "stock": 12},
+                                         {"sku": "DEMO-FAS-007-L", "attributes": {"size": "L"}, "stock": 10},
+                                         {"sku": "DEMO-FAS-007-XL", "attributes": {"size": "XL"}, "stock": 8}]),
+    ("red-structured-handbag", "DEMO-FAS-008", "Red Structured Handbag", "Fashion Products", "Bags", 1499, 1999, 18,
+     ["handbag", "red bag", "structured bag"], "A structured handbag with stitched edges, two handles and a front pocket.",
+     ["Structured shape", "Front pocket"], []),
     # ---------------------------------------------------------------- Beauty (no medical or guaranteed-result claims)
     ("gentle-face-cleanser", "DEMO-BEA-001", "Gentle Daily Face Cleanser", "Makeup, Beauty & Skincare", "Skincare", 299, 399, 80,
      ["face wash", "cleanser", "skincare"], "A gentle foaming face cleanser for daily use. 100 ml.",
@@ -74,6 +96,14 @@ PRODUCTS = [
      ["makeup kit", "lipstick", "kajal"], "A starter kit with a lipstick, a kajal, a compact and a small brush in a pouch.",
      ["Four items", "Travel pouch"], [{"sku": "DEMO-BEA-006-ROSE", "attributes": {"shade": "Rose"}, "stock": 15},
                                       {"sku": "DEMO-BEA-006-NUDE", "attributes": {"shade": "Nude"}, "stock": 15}]),
+    ("aloe-vera-face-gel", "DEMO-BEA-007", "Aloe Vera Face Gel", "Makeup, Beauty & Skincare", "Skincare", 279, 349, 60,
+     ["aloe vera", "face gel", "skincare"], "A light, non-sticky aloe vera gel for face and skin. 100 g.",
+     ["Light gel", "100 g"], []),
+    ("lavender-body-wash", "DEMO-BEA-008", "Lavender Body Wash", "Makeup, Beauty & Skincare", "Bath & body", 329, 429, 70,
+     ["body wash", "lavender", "shower gel"], "A gentle lavender-scented body wash for the daily shower.",
+     ["Lavender scent", "Pump bottle"], [{"sku": "DEMO-BEA-008-250", "attributes": {"net_quantity": "250 ml"}, "stock": 40},
+                                         {"sku": "DEMO-BEA-008-500", "attributes": {"net_quantity": "500 ml"}, "price": 549, "mrp": 699,
+                                          "stock": 30}]),
     # ---------------------------------------------------------------- Household
     ("kitchen-storage-set", "DEMO-HOU-001", "Kitchen Storage Container Set", "Household Essentials", "Kitchen & dining", 699, 999, 45,
      ["storage containers", "kitchen", "jars"], "A set of six stackable airtight containers in three sizes for the kitchen.",
@@ -93,16 +123,92 @@ PRODUCTS = [
     ("electric-kettle", "DEMO-HOU-006", "Multipurpose Electric Kettle", "Household Essentials", "Appliances (small)", 1199, 1599, 25,
      ["kettle", "appliance", "small appliance"], "A 1.5 litre electric kettle with automatic switch-off. Follow the instructions in the box.",
      ["1.5 litre", "Automatic switch-off"], []),
+    ("glass-spice-jar-trio", "DEMO-HOU-007", "Glass Spice Jar Trio", "Household Essentials", "Storage", 549, 749, 40,
+     ["spice jars", "glass jars", "storage"], "Three clear glass jars in three heights with snug lids, for spices, dals or dry fruit.",
+     ["Set of 3", "Clear glass", "Snug lids"], []),
+    ("bathroom-cleaning-kit", "DEMO-HOU-008", "Bathroom Cleaning Kit", "Household Essentials", "Bath", 649, 849, 35,
+     ["bathroom", "cleaning kit", "bucket"], "A bathroom kit with a spray bottle, a bucket, a sponge and a scrub pad.",
+     ["Four items", "Includes bucket"], []),
 ]
+
+_COO = {"country_of_origin": "India"}
+_BEAUTY = {"manufacturer": "HOME GENIES Demo (illustrative - no real manufacturer)", **_COO}
+_SAREE_CARE = "Dry clean recommended for the first wash."
+# Category attributes per product (keys must exist in catalogue.ATTRIBUTE_SPECS for the product's category).
+ATTRIBUTES = {
+    "everyday-cotton-saree": {"fabric": "Cotton", "weave_style": "Plain weave", "pattern": "Striped", "colour": "Teal", "length_m": 5.5,
+                              "blouse_piece": True, "occasion": ["Daily wear", "Office"], "care_instructions": "Gentle hand wash.", **_COO},
+    "printed-daily-wear-saree": {"fabric": "Cotton blend", "weave_style": "Printed", "pattern": "Printed", "length_m": 5.5,
+                                 "blouse_piece": True, "occasion": ["Daily wear", "Casual"], "care_instructions": "Gentle hand wash.", **_COO},
+    "soft-silk-festive-saree": {"fabric": "Art silk", "weave_style": "Zari-style weave", "pattern": "Woven", "colour": "Pink", "length_m": 6.3,
+                                "blouse_piece": True, "occasion": ["Festive", "Wedding"], "care_instructions": _SAREE_CARE, **_COO},
+    "elegant-party-wear-saree": {"fabric": "Georgette blend", "weave_style": "Embroidered", "pattern": "Embroidered", "colour": "Navy",
+                                 "length_m": 6.3, "blouse_piece": True, "occasion": ["Party", "Festive"], "care_instructions": _SAREE_CARE, **_COO},
+    "traditional-handloom-saree": {"fabric": "Cotton", "weave_style": "Handloom-style weave", "pattern": "Temple border", "colour": "Cream",
+                                   "length_m": 6.0, "blouse_piece": True, "occasion": ["Traditional", "Festive"],
+                                   "care_instructions": _SAREE_CARE, **_COO},
+    "georgette-party-saree": {"fabric": "Georgette", "weave_style": "Printed", "pattern": "Printed", "colour": "Maroon", "length_m": 6.3,
+                              "blouse_piece": True, "occasion": ["Party", "Festive"], "care_instructions": _SAREE_CARE, **_COO},
+    "banarasi-style-wedding-saree": {"fabric": "Art silk", "weave_style": "Zari-style weave", "pattern": "Woven", "colour": "Green",
+                                     "length_m": 6.3, "blouse_piece": True, "occasion": ["Wedding", "Festive"],
+                                     "care_instructions": "Dry clean only.", **_COO},
+    "linen-office-saree": {"fabric": "Linen blend", "weave_style": "Plain weave", "pattern": "Striped", "colour": "Beige", "length_m": 5.5,
+                           "blouse_piece": True, "occasion": ["Office", "Daily wear"], "care_instructions": "Gentle hand wash.", **_COO},
+    "everyday-printed-kurti": {"product_type": "Straight kurti", "gender": "Women", "fit": "Regular", "material": "Cotton blend",
+                               "colour": "Blue", "pattern": "Floral print", "occasion": ["Daily wear", "Casual"],
+                               "care_instructions": "Machine wash cold.", **_COO},
+    "festive-anarkali-kurti": {"product_type": "Anarkali kurti", "gender": "Women", "fit": "Regular", "material": "Rayon",
+                               "size": "Free size", "colour": "Teal", "pattern": "Printed yoke", "occasion": ["Festive", "Party"],
+                               "care_instructions": "Hand wash separately.", **_COO},
+    "everyday-handbag": {"product_type": "Handbag", "gender": "Women", "fit": "Not applicable", "material": "Faux leather",
+                         "colour": "Brown", "occasion": ["Daily wear", "Office"], "care_instructions": "Wipe with a dry cloth.", **_COO},
+    "fashion-earrings": {"product_type": "Drop earrings", "gender": "Women", "fit": "Not applicable", "material": "Alloy, gold-tone finish",
+                         "colour": "Gold", "occasion": ["Festive", "Party", "Wedding"],
+                         "care_instructions": "Keep away from water and perfume.", **_COO},
+    "comfort-footwear": {"product_type": "Juttis", "gender": "Women", "fit": "Regular", "material": "Faux leather, embroidered",
+                         "colour": "Maroon", "occasion": ["Daily wear", "Festive"], "care_instructions": "Wipe with a dry cloth.", **_COO},
+    "fashion-combo-set": {"product_type": "Accessory combo", "gender": "Women", "fit": "Not applicable", "material": "Mixed",
+                          "colour": "Multicolour", "occasion": ["Festive", "Party"], "care_instructions": "Store in the pouch.", **_COO},
+    "green-printed-cotton-kurta": {"product_type": "Short kurta", "gender": "Women", "fit": "Regular", "material": "Cotton",
+                                   "colour": "Green", "pattern": "Floral print", "occasion": ["Daily wear", "Casual"],
+                                   "care_instructions": "Machine wash cold.", **_COO},
+    "red-structured-handbag": {"product_type": "Structured handbag", "gender": "Women", "fit": "Not applicable", "material": "Faux leather",
+                               "colour": "Red", "occasion": ["Office", "Party"], "care_instructions": "Wipe with a dry cloth.", **_COO},
+    "gentle-face-cleanser": {"product_type": "Face cleanser", "net_quantity": "100 ml", "skin_type": ["All"], **_BEAUTY},
+    "hydrating-moisturizer": {"product_type": "Face moisturiser", "net_quantity": "50 g", "skin_type": ["Dry", "Normal"], **_BEAUTY},
+    "everyday-sunscreen": {"product_type": "Sunscreen lotion", "net_quantity": "50 ml", "skin_type": ["All"], **_BEAUTY},
+    "nourishing-hair-oil": {"product_type": "Hair oil", "net_quantity": "200 ml", "hair_type": ["All"], **_BEAUTY},
+    "shampoo-conditioner-combo": {"product_type": "Shampoo and conditioner", "net_quantity": "2 x 200 ml", "hair_type": ["All"], **_BEAUTY},
+    "makeup-essentials-kit": {"product_type": "Makeup kit", "net_quantity": "4 items", **_BEAUTY},
+    "aloe-vera-face-gel": {"product_type": "Face gel", "net_quantity": "100 g", "skin_type": ["All", "Oily", "Combination"], **_BEAUTY},
+    "lavender-body-wash": {"product_type": "Body wash", "skin_type": ["All"], **_BEAUTY},
+    "kitchen-storage-set": {"product_type": "Storage containers", "material": "Glass with wooden lids", "quantity": "Set of 6",
+                            "colour": "Multicolour", "care_instructions": "Hand wash the lids.", **_COO},
+    "storage-organizer": {"product_type": "Fabric organiser", "material": "Non-woven fabric", "quantity": "1 organiser",
+                          "colour": "Blue", "dimensions": "40 x 30 x 25 cm", **_COO},
+    "steel-kitchen-utility-set": {"product_type": "Kitchen tools", "material": "Stainless steel", "quantity": "Set of 5",
+                                  "colour": "Silver", "care_instructions": "Dishwasher safe.", **_COO},
+    "home-cleaning-kit": {"product_type": "Cleaning kit", "material": "Plastic and microfibre", "quantity": "5 items",
+                          "colour": "Multicolour", "safety_info": "Keep cleaning liquids out of reach of children.", **_COO},
+    "decorative-table-lamp": {"product_type": "Table lamp", "material": "Fabric shade, ceramic-look base", "colour": "Teal",
+                              "dimensions": "25 x 25 x 40 cm", "safety_info": "Use a bulb of the rated wattage only.", **_COO},
+    "electric-kettle": {"product_type": "Electric kettle", "material": "Stainless steel", "colour": "Silver", "capacity": "1.5 L",
+                        "safety_info": "Do not immerse the base in water.", "warranty": "Demo listing - no warranty offered", **_COO},
+    "glass-spice-jar-trio": {"product_type": "Spice jars", "material": "Glass", "quantity": "Set of 3", "colour": "Pink",
+                             "care_instructions": "Hand wash.", **_COO},
+    "bathroom-cleaning-kit": {"product_type": "Bathroom cleaning kit", "material": "Plastic", "quantity": "4 items", "colour": "Teal",
+                              "safety_info": "Keep cleaning liquids out of reach of children.", **_COO},
+}
 
 
 def product_body(row) -> dict:
     slug, sku, name, cat, sub, price, mrp, stock, keywords, desc, highlights, variants = row
-    img = f"/demo/products/{slug}.webp"
+    img, detail = f"/demo/products/{slug}.webp", f"/demo/products/{slug}-detail.webp"
     return {"sku": sku, "name": name, "category": cat, "subcategory": sub, "selling_price": price, "mrp": mrp, "stock": stock,
             "description": f"{desc} {SUPPLIER_NOTE}", "short_description": desc[:200], "keywords": keywords[:10],
-            "highlights": highlights, "images": [img], "image_alt": {img: f"Illustration of {name.lower()} (demo image)"},
-            "brand": "HOME GENIES Demo", "variants": variants, "returnable": True}
+            "highlights": highlights, "images": [img, detail],
+            "image_alt": {img: f"Illustration of {name.lower()} (demo image)", detail: f"Close-up of {name.lower()} (demo image)"},
+            "attributes": ATTRIBUTES.get(slug, {}), "brand": "HOME GENIES Demo", "variants": variants, "returnable": True}
 
 
 # Reward items for the demo (Part 6). "planned" items show how a planned reward looks and can never be redeemed; their points

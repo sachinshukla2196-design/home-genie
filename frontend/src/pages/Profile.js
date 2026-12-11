@@ -80,7 +80,7 @@ export default function Profile() {
     { icon: Package, title: t("profile.menu.orders"), sub: t("profile.menu.ordersSub"), go: "/app/orders", id: "orders" },
     { icon: Coins, title: t("profile.menu.points"), sub: t("profile.menu.pointsSub"), go: "/app/wallet", id: "points" },
     { icon: Banknote, title: t("profile.menu.withdraw"), sub: t("profile.menu.withdrawSub"), go: "/app/withdrawals", id: "withdraw" },
-    { icon: Share2, title: t("profile.menu.share"), sub: t("profile.menu.shareSub"), go: "/app/referral", id: "share" },
+    { icon: Share2, title: t("profile.menu.share"), sub: t("profile.menu.shareSub"), go: "/app/studio", id: "share" },
     { icon: Bell, title: t("profile.menu.notifications"), sub: t("profile.menu.notificationsSub"), go: "/app/notifications", id: "notifications" },
     { icon: Globe, title: t("profile.menu.language"), sub: lang === "hi" ? "हिन्दी" : "English", act: () => setLang(lang === "hi" ? "en" : "hi"), id: "language" },
     { icon: Shield, title: t("profile.menu.privacy"), go: "/legal/privacy", id: "privacy" },

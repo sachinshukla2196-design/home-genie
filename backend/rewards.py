@@ -283,12 +283,16 @@ async def points_summary(user: dict = Depends(get_current_user)):
     pts = lambda paise: int(paise) // pp                                    # noqa: E731  (whole points, as the catalogue shows)
     w = await get_or_create_wallet(user["id"])
     earned = {k: {"pending": 0, "released": 0, "reversed": 0} for k in ("purchase_benefit", "referral", "earlier_rules")}
+    legacy_team_held = 0
     async for c in db.commissions.find({"user_id": user["id"]}, {"_id": 0}):
         kind = POINT_KIND.get(c.get("type"))
         if not kind:
             continue
         amt, rev = paise_of(c, "amount_paise", "amount"), paise_of(c, "reversed_paise", "reversed_amount")
         net = 0 if c.get("status") == "REVERSED" else max(amt - rev, 0)
+        if c.get("type") == "COMMISSION_TEAM" and not c.get("released_at"):
+            legacy_team_held += net                                      # retired team record still held: history, not pending
+            continue
         earned[kind]["reversed"] += rev                                  # as the commission statement counts it
         earned[kind]["released" if c.get("released_at") else "pending"] += net
     totals = {k: sum(v[k] for v in earned.values()) for k in ("pending", "released", "reversed")}
@@ -321,6 +325,7 @@ async def points_summary(user: dict = Depends(get_current_user)):
         "set_aside_for_withdrawals": pts(wd_open),
         "withdrawn": pts(wd_paid),                                       # paid withdrawals only (rewards are counted as redeemed)
         "by_kind": {k: {x: pts(v) for x, v in d.items()} for k, d in earned.items()},
+        "legacy_team_held": pts(legacy_team_held),                       # not pending, not available: retired (OD-ALIGN-03)
         "history": history,
         "notes": ["Pending points become available after delivery and the return window.",
                   "Reversed points were taken back because an order was cancelled or refunded.",

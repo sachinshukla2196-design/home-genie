@@ -13,6 +13,7 @@ import admin_order_ops  # noqa: E402
 import cod_rules  # noqa: E402
 import core  # noqa: E402
 import finance_routes  # noqa: E402
+import hg_admin  # noqa: E402
 import financial_approvals  # noqa: E402
 import payment_events  # noqa: E402
 import vendor_applications  # noqa: E402
@@ -29,7 +30,8 @@ def frontend_sets() -> dict:
 def test_every_frontend_role_set_matches_its_backend_rule():
     fe = frontend_sets()
     backend = {
-        "finance": [set(finance_routes.FINANCE_ROLES), set(financial_approvals.FINANCE_ROLES), set(payment_events.FINANCE_ROLES)],
+        "finance": [set(finance_routes.FINANCE_ROLES), set(financial_approvals.FINANCE_ROLES), set(payment_events.FINANCE_ROLES),
+                    set(hg_admin.FINANCE_ROLES)],
         "exportReports": [set(admin_order_ops.EXPORT_ROLES)],
         "codConfirm": [set(cod_rules.CONFIRM_ROLES)],
         "activationApprover": [set(activation_routes.APPROVER_ROLES)],
@@ -37,6 +39,7 @@ def test_every_frontend_role_set_matches_its_backend_rule():
         "vendorApplications": [set(vendor_applications.VIEW_ROLES)],
         "superAdmin": [{"super_admin"}],
         "returnWindow": [set(core.RETURN_WINDOW_ROLES)],
+        "hgEarnings": [set(hg_admin.READ_ROLES)],
     }
     assert set(fe) == set(backend), (sorted(fe), sorted(backend))
     for name, rules in backend.items():

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Link, useSearchParams, useLocation } from "react-router-dom";
 import { motion } from "framer-motion";
 import { toast } from "sonner";
-import { Check, CheckCircle2, KeyRound, MapPin, ShieldCheck, UserRound, Users } from "lucide-react";
+import { Check, CheckCircle2, KeyRound, MapPin, ShieldCheck, UserRound } from "lucide-react";
 import { Stagger, StaggerItem } from "@/components/motion";
 import { Logo } from "@/components/Logo";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
@@ -30,7 +30,7 @@ export default function Register() {
   const [pinNotice, setPinNotice] = useState("");
   const [form, setForm] = useState({
     full_name: gName, mobile: "", email: gEmail, password: "", confirm_password: "",
-    sponsor_id: params.get("ref") || "", aadhaar_number: "", address: "", state: "", city: "", pincode: "",
+    aadhaar_number: "", address: "", state: "", city: "", pincode: "",
     google_verified: !!(gEmail && gToken), google_signup_token: gToken, otp: "",
     account_type: params.get("join") === "customer" ? "customer" : "homegenie",   // decision 5
   });
@@ -143,7 +143,7 @@ export default function Register() {
               {form.google_verified ? (
                 <div className="flex items-start gap-3 rounded-2xl bg-hg-success/10 p-3 text-sm text-ink ring-1 ring-hg-success/30" data-testid="reg-google-note">
                   <ShieldCheck size={18} className="mt-0.5 shrink-0 text-hg-success" />
-                  <span className="min-w-0 break-words">Verified with Google as <span className="font-semibold">{form.email}</span>. Just add your sponsor and details below.</span>
+                  <span className="min-w-0 break-words">Verified with Google as <span className="font-semibold">{form.email}</span>. Just add your details below.</span>
                 </div>
               ) : (
                 <>
@@ -194,10 +194,6 @@ export default function Register() {
                     </div>
                   </Section>
                 )}
-
-                <Section icon={Users}>
-                  <Field label={t("auth.sponsorId")} value={form.sponsor_id} onChange={set("sponsor_id")} testid="reg-sponsor" />
-                </Section>
 
                 <Section icon={MapPin}>
                   <Field label={`${t("auth.address")} (optional)`} value={form.address} onChange={set("address")} testid="reg-address" />

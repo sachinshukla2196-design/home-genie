@@ -153,6 +153,25 @@ def _item(person: dict, pct: float, txn_type: str, label: str, seller: Optional[
             "seller_distributor_id": (seller or {}).get("distributor_id")}
 
 
+def product_lines(order: dict, amount_p: int, base_p: int) -> list:
+    """Product-wise view of ONE commission amount (owner work order 2026-12-11: the 10 % is shown per product). The amount itself
+    is decided on the order's pre-GST base exactly as before; it is split over the order's lines in proportion to each line's
+    pre-GST value with the largest-remainder method, so the lines always add up to the amount to the paisa. Informational: no money
+    moves per line. `base_adjusted` marks orders whose base excludes goods a vendor never supplied (COD rule C-8)."""
+    lines = [(li, int(li.get("taxable_paise") or 0)) for li in order.get("items") or []]
+    total = sum(v for _, v in lines)
+    if total <= 0 or amount_p <= 0:
+        return []
+    shares = [amount_p * v // total for _, v in lines]
+    rest = amount_p - sum(shares)
+    order_idx = sorted(range(len(lines)), key=lambda i: (-(amount_p * lines[i][1] % total), i))
+    for i in order_idx[:rest]:
+        shares[i] += 1
+    return [{"product_id": li.get("product_id"), "name": li.get("name"), "variant_sku": li.get("variant_sku") or None,
+             "quantity": li.get("quantity"), "line_base_paise": v, "amount_paise": shares[i], "base_adjusted": total != base_p}
+            for i, (li, v) in enumerate(lines)]
+
+
 async def _v2_items(order: dict, seller_id: Optional[str], settings: dict, base_p: int):
     """MODEL v2: the buyer's own 30 % benefit and the winning link HomeGenie's 10 %. Nobody else is looked up."""
     items, note = [], None
@@ -212,6 +231,9 @@ async def _freeze_plan(order: dict, seller_id: Optional[str]):
     sym = settings.get("currency_symbol", "Rs ")
     v2 = order.get("commission_model") == COMMISSION_MODEL_V2
     items, note = await (_v2_items if v2 else _v1_items)(order, seller_id, settings, base_p)
+    if v2:
+        for it in items:
+            it["lines"] = product_lines(order, it["amount_paise"], base_p)
     funding = await funding_snapshot(order, sum(i["amount_paise"] for i in items))
     if not funding["sufficient"]:
         logger.warning("order %s: commission %s paise exceeds platform revenue %s paise (flagged, not changed)",
@@ -246,7 +268,7 @@ async def _apply_item(plan: dict, item: dict) -> bool:
             "seller_user_id": item["seller_user_id"], "seller_distributor_id": item.get("seller_distributor_id"),
             "type": item["type"], "percent": pct, "base_amount": plan["base"], "base_paise": plan["base_paise"],
             "amount": amount, "amount_paise": amount_p, "status": "PENDING", "release_after_days": plan["window"],
-            "created_at": plan["created_at"], "released_at": None,
+            "created_at": plan["created_at"], "released_at": None, "lines": item.get("lines") or [],
             "distribution": {"op_key": key, "applied": False}})
     except DuplicateKeyError:
         pass                                           # the record exists from an earlier attempt

@@ -270,7 +270,7 @@ def seed():
     account("Vendor", "Vendor 4 — Banaras Weaves (APPLICATION / ONBOARDING)", "vendor applicant", v4_email, PW["vendor"], "/vendor/login")
 
     # ---------------- VENDOR 5: the isolated DEMO CATALOGUE vendor (work order Part 9). A clearly fictional demo supplier that owns the
-    # 23 illustrative products below; no real business is implied. Onboarded through the same admin flow as vendor 2.
+    # 32 illustrative products below; no real business is implied. Onboarded through the same admin flow as vendor 2.
     v5_mobile, v5_email = "9820000501", "owner@catalogue.demo.homegenies.test"
     v5 = ok(c.post("/api/admin/vendors/create", headers=H("admin"), json={"business_name": "HOME GENIES Demo Catalogue (illustrative)",
                                                                           "full_name": "Demo Catalogue Owner", "mobile": v5_mobile, "email": v5_email}), "v5 create")
@@ -285,11 +285,20 @@ def seed():
          "ifsc": "HDFC0000555", "account_type": "current"}), ["pan", "bank_proof", "address_proof", "identity", "gst"], 10.0)
     ok(c.post("/api/vendor/invitation/owner/accept", json={"token": appr5["invitation"]["token"], "password": PW["vendor"]}), "v5 accept invitation")
     login_user("v5", v5_email, PW["vendor"])
-    account("Vendor", "Vendor 5 Owner — HOME GENIES Demo Catalogue (23 illustrative products)", "vendor owner", v5_email, PW["vendor"], "/vendor/login")
+    account("Vendor", f"Vendor 5 Owner — HOME GENIES Demo Catalogue ({len(DEMO_PRODUCTS)} illustrative products)", "vendor owner", v5_email, PW["vendor"], "/vendor/login")
     D = {}
     for row in DEMO_PRODUCTS:
         D[row[0]] = product("v5", product_body(row))
-    REPORT["demo_catalogue"] = {"vendor_id": v5id, "products": len(D), "images": len({p["images"][0] for p in D.values()})}
+    REPORT["demo_catalogue"] = {"vendor_id": v5id, "products": len(D), "images": len({i for p in D.values() for i in p["images"]}),
+                                "by_category": {cat: sum(1 for p in D.values() if p["category"] == cat) for cat in
+                                                ("Sarees", "Fashion Products", "Makeup, Beauty & Skincare", "Household Essentials")}}
+    # an admin-curated "featured" section (two picks per category): the shop's Featured sort shows these first
+    picks = ["banarasi-style-wedding-saree", "soft-silk-festive-saree", "festive-anarkali-kurti", "red-structured-handbag",
+             "hydrating-moisturizer", "lavender-body-wash", "kitchen-storage-set", "decorative-table-lamp"]
+    fs = ok(c.post("/api/admin/merch/sections", headers=H("admin"), json={
+        "kind": "featured_products", "title": "Featured picks (demo)", "subtitle": "Chosen by the HOME GENIES team",
+        "product_ids": [D[k]["id"] for k in picks], "limit": len(picks)}), "featured section")
+    ok(c.post(f"/api/admin/merch/sections/{fs['id']}/status", headers=H("admin"), json={"action": "publish"}), "publish featured section")
 
     # ---------------- products
     P = {}
@@ -340,8 +349,8 @@ def seed():
         ok(c.post("/api/vendor/staff/accept", json={"token": inv["token"], "mobile": mobile, "full_name": name, "password": PW["staff"]}), f"accept {role}")
         account("Vendor", f"Vendor 1 Staff — {name}", role, mobile, PW["staff"], "/vendor/login")
 
-    # ---------------- HomeGenies (register -> own qualifying purchase -> admin activation). Each was invited by the one before
-    # (Meera > Anita > Priya > Neha): an invitation is recorded for history only and earns nothing; there is no team commission.
+    # ---------------- HomeGenies (register -> own qualifying purchase -> admin activation). Work order 2026-12-11 Part 3: the
+    # inviter / team structure is retired, so nobody registers "under" anybody and no invitation is recorded.
     g = {}
     g["meera"] = register_genie("meera", "Meera Iyer", "9840000101", "meera@demo.homegenies.test", "", PW["genie"])
     addr_g = {"full_name": "Meera Iyer", "mobile": "9840000101", "line1": "Flat 3B, Lodhi Colony", "city": "New Delhi", "state": "Delhi", "pincode": "110003"}
@@ -354,14 +363,14 @@ def seed():
         return o
 
     act = {"meera": activate("meera", addr_g, [{"product_id": P["kss"]["id"], "quantity": 1}])}
-    g["anita"] = register_genie("anita", "Anita Verma", "9840000102", "anita@demo.homegenies.test", g["meera"]["distributor_id"], PW["genie"])
+    g["anita"] = register_genie("anita", "Anita Verma", "9840000102", "anita@demo.homegenies.test", "", PW["genie"])
     act["anita"] = activate("anita", {**addr_g, "full_name": "Anita Verma", "mobile": "9840000102"}, [{"product_id": P["kit"]["id"], "quantity": 3}])
-    g["priya"] = register_genie("priya", "Priya Sharma", "9840000103", "priya@demo.homegenies.test", g["anita"]["distributor_id"], PW["genie"])
+    g["priya"] = register_genie("priya", "Priya Sharma", "9840000103", "priya@demo.homegenies.test", "", PW["genie"])
     act["priya"] = activate("priya", {**addr_g, "full_name": "Priya Sharma", "mobile": "9840000103"},
                             [{"product_id": P["ban"]["id"], "quantity": 1, "variant_sku": "KSH-BANG-002-MAR"}])
-    g["neha"] = register_genie("neha", "Neha Gupta", "9840000104", "neha@demo.homegenies.test", g["priya"]["distributor_id"], PW["genie"])
+    g["neha"] = register_genie("neha", "Neha Gupta", "9840000104", "neha@demo.homegenies.test", "", PW["genie"])
     for key, label in (("priya", "Home Genie 1 — Priya Sharma (ACTIVE, main)"), ("neha", "Home Genie 2 — Neha Gupta (NEW, not yet activated)"),
-                       ("anita", "Home Genie 3 — Anita Verma (EARNINGS / WALLET demo)"), ("meera", "Home Genie 4 — Meera Iyer (invited Anita; invitations earn nothing)")):
+                       ("anita", "Home Genie 3 — Anita Verma (EARNINGS / WALLET demo)"), ("meera", "Home Genie 4 — Meera Iyer (ACTIVE)")):
         account("Home Genies", label, "distributor (HomeGenie)", g[key]["mobile"], PW["genie"], "/login")
     # the activation orders are delivered by the vendors
     fulfil("v1", act["meera"]["id"], ["accepted", "packed", "dispatched", "delivered"])
@@ -533,6 +542,68 @@ def seed():
         "product_ids": [], "discount": {"kind": "percent", "percent": 10, "max_discount_paise": 20000}, "vendor_funding_pct": 100,
         "funding_note": "Demo: the vendor funds the whole discount", "starts_at": start.isoformat(), "ends_at": end.isoformat()}), "vendor proposal")
     ok(c.post(f"/api/vendor/promotions/{vp['id']}/submit", headers=H("v5"), json={"version": vp["version"]}), "vendor proposal submit")
+    # ---------------- DEMO SCENARIOS 15-20 (work order 2026-12-11 Part 10). Simulated (manual UPI demo reference) payments only.
+    from hg_admin import state_of
+    C = lambda q: run(lambda: db.commissions.find(q, {"_id": 0}).to_list(50))             # noqa: E731
+    checks = {}
+    # 15: a simulated payment produced Priya's 10 % on Asha's order and the release job FINALISED it (phase A, window 0)
+    checks["15_finalised"] = [state_of(x) for x in C({"order_id": s8["id"]})]
+    # 16: a purchase through Anita's link is paid, then the vendor cannot supply it and finance refunds it (maker != checker):
+    #     Anita's pending 10 % is REVERSED in full
+    link_a = ok(c.post("/api/homegenie/links", headers=H("anita"), json={"product_id": D["home-cleaning-kit"]["id"]}), "anita link")["link"]
+    register_genie("deepa", "Deepa Menon", "9810000106", "deepa@demo.homegenies.test", "", PW["customer"], account_type="customer")
+    account("Customer / Shop", "Customer — Deepa Menon (refunded, then bought again: Anita stays her HomeGenie)", "customer (buyer)",
+            "9810000106", PW["customer"], "/login")
+    addr_d = {**ADDR["Kavita"], "full_name": "Deepa Menon", "mobile": "9810000106"}
+    seen_a = ok(c.post(f"/api/marketing/visit/{link_a['code']}", headers=H("deepa"), json={"visitor": "demo-deepa"}), "deepa opens anita's link")
+    s16 = ok(c.post("/api/orders", headers=H("deepa"), json={"items": [{"product_id": D["home-cleaning-kit"]["id"], "quantity": 1}],
+                                                             "address": addr_d, "payment_method": "online",
+                                                             "attribution_token": seen_a["referral"]["token"]}), "deepa order")
+    pay("deepa", s16["id"], f"DEMOUPI{s16['order_number']}")
+    fulfil("v5", s16["id"], ["rejected"])
+    case = run(lambda: db.refund_cases.find_one({"order_id": s16["id"]}, {"_id": 0}))
+    ok(c.post(f"/api/admin/refund-cases/{case['id']}/action", headers=H("accounts"), json={"action": "initiate", "method": "manual"}),
+       "refund initiate")
+    ok(c.post(f"/api/admin/refund-cases/{case['id']}/action", headers=H("super"), json={
+        "action": "confirm", "reference": f"DEMOREF{s16['order_number']}", "confirmation_type": "manual_reconciliation",
+        "note": "Demo only: simulated refund, no money moved"}), "refund confirm")
+    checks["16_reversed"] = [state_of(x) for x in C({"order_id": s16["id"]})]
+    # 17: Deepa then opens PRIYA's link and buys: the first paid purchase already locked Anita as her HomeGenie, and the refund
+    #     does not undo that, so Anita (not Priya) earns the 10 % on this order
+    seen_p = ok(c.post(f"/api/marketing/visit/{link['code']}", headers=H("deepa"), json={"visitor": "demo-deepa-2"}), "deepa opens priya's link")
+    s17 = ok(c.post("/api/orders", headers=H("deepa"), json={"items": [{"product_id": D["everyday-cotton-saree"]["id"], "quantity": 1}],
+                                                             "address": addr_d, "payment_method": "online",
+                                                             "attribution_token": seen_p["referral"]["token"]}), "deepa second order")
+    pay("deepa", s17["id"], f"DEMOUPI{s17['order_number']}")
+    checks["17_locked_winner"] = {"winner": run(lambda: db.referral_winners.find_one({"_id": s16["user_id"]}, {"_id": 0, "hg_user_id": 1}))["hg_user_id"]
+                                  == g["anita"]["id"], "earner": [x["user_id"] == g["anita"]["id"] for x in C({"order_id": s17["id"]})]}
+    # 18: a link from a HomeGenie who is not active (Neha: registered, never approved) gives no referral, and a purchase earns nothing
+    register_genie("farah", "Farah Siddiqui", "9810000107", "farah@demo.homegenies.test", "", PW["customer"], account_type="customer")
+    account("Customer / Shop", "Customer — Farah Siddiqui (opened an inactive HomeGenie's link)", "customer (buyer)", "9810000107",
+            PW["customer"], "/login")
+    rv = ok(c.post("/api/marketing/ref-visit", headers=H("farah"), json={"ref": g["neha"]["distributor_id"]}), "farah opens neha's link")
+    s18 = order("farah", {**ADDR["Imran"], "full_name": "Farah Siddiqui", "mobile": "9810000107"},
+                [{"product_id": D["aloe-vera-face-gel"]["id"], "quantity": 2}], seller=g["neha"]["distributor_id"])
+    pay("farah", s18["id"], f"DEMOUPI{s18['order_number']}")
+    checks["18_inactive_hg"] = {"referral_issued": rv.get("referral") is not None, "commissions": len(C({"order_id": s18["id"]})),
+                                "winner": run(lambda: db.referral_winners.count_documents({"_id": s18["user_id"]}))}
+    # 19: the same payment confirmation arrives again: it is refused / ignored and no second commission appears
+    before = len(C({"order_id": s8["id"]}))
+    total8 = run(lambda: db.orders.find_one({"id": s8["id"]}, {"_id": 0, "total": 1}))["total"]
+    dup = c.put(f"/api/admin/payments/upi-confirm/{s8['id']}", headers=H("accounts"), json={"reference": f"DEMOUPI{s8['order_number']}",
+                                                                                            "amount": total8})
+    checks["19_duplicate_payment"] = {"http": dup.status_code, "commissions_before": before, "commissions_after": len(C({"order_id": s8["id"]}))}
+    # 20: opening a link without buying, and an order left unpaid, earn nothing
+    register_genie("ravi", "Ravi Kulkarni", "9810000108", "ravi@demo.homegenies.test", "", PW["customer"], account_type="customer")
+    account("Customer / Shop", "Customer — Ravi Kulkarni (opened Priya's link, did not pay)", "customer (buyer)", "9810000108", PW["customer"], "/login")
+    seen_r = ok(c.post(f"/api/marketing/visit/{link['code']}", headers=H("ravi"), json={"visitor": "demo-ravi"}), "ravi opens priya's link")
+    s20 = ok(c.post("/api/orders", headers=H("ravi"), json={"items": [{"product_id": D["linen-office-saree"]["id"], "quantity": 1}],
+                                                            "address": {**ADDR["Rohit"], "full_name": "Ravi Kulkarni", "mobile": "9810000108"},
+                                                            "payment_method": "online", "attribution_token": seen_r["referral"]["token"]}),
+             "ravi unpaid order")
+    checks["20_click_and_unpaid"] = {"commissions": len(C({"order_id": s20["id"]})),
+                                     "winner": run(lambda: db.referral_winners.count_documents({"_id": s20["user_id"]}))}
+    REPORT["scenario_checks"] = checks
     REPORT["demo_scenarios"] = {
         "1_regular_shopper": "Sunita Rao bought demo products without a link", "2_not_yet_qualified": "Neha Gupta (small purchase only)",
         "3_qualifying_purchase": "Kiran Desai paid a Rs 2,500+ (before GST) demo order", "4_admin_approval": "Admin > Activations: approve Kiran",
@@ -540,7 +611,13 @@ def seed():
         "7_customer_opens_link": "Asha Nair opened Priya's link", "8_purchase_through_link": "Asha bought 2 cotton sarees through it",
         "9_referral_earning": "Priya's 10% referral commission (Share & Earn)", "10_promotion_published": "Festive sarees (demo)",
         "11_sharing_enabled": "HomeGenie sharing enabled with a reason", "12_hg_shares": "Priya > Share products > Promotions",
-        "13_milestones_points": "Priya's home page: points and milestones", "14_rewards": "Rewards: planned placeholders + one demo reward request"}
+        "13_milestones_points": "Priya's home page: points and milestones", "14_rewards": "Rewards: planned placeholders + one demo reward request",
+        "15_simulated_payment_finalised": "Asha's order: simulated UPI payment, Priya's 10% finalised by the release job",
+        "16_refund_reversal": "Deepa's order via Anita's link: vendor could not supply, refund confirmed by a second finance admin, 10% reversed",
+        "17_attribution_after_refund": "Deepa then bought via Priya's link: Anita stays her HomeGenie and earns the 10%",
+        "18_inactive_hg_no_commission": "Farah opened inactive Neha's link: no referral, no commission",
+        "19_duplicate_payment_event": "A repeated payment confirmation for Asha's order created no second commission",
+        "20_click_or_unpaid_no_commission": "Ravi opened Priya's link and left the order unpaid: nothing earned"}
 
     # ---------------- tag everything as this demo batch
     async def tag():

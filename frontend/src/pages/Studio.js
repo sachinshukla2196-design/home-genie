@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import QRCode from "qrcode";
-import { BookOpen, Copy, Facebook, Instagram, Link2, Loader2, Lock, Megaphone, MessageCircle, QrCode, Search, Share2, UserPlus } from "lucide-react";
+import { BookOpen, Copy, Facebook, Instagram, Link2, Loader2, Lock, Megaphone, MessageCircle, QrCode, Search, Share2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -48,7 +48,6 @@ export default function Studio() {
           <ActivationCard compact />
         </div>
       )}
-      <InviteCard />
       <Link to="/app/learn" className="hg-card flex items-center gap-3 p-4 text-sm font-medium text-ink hover:ring-1 hover:ring-hg-gold/40" data-testid="studio-learn-link">
         <BookOpen size={18} className="shrink-0 text-hg-gold" /> {t("st.learn")}
       </Link>
@@ -65,22 +64,6 @@ export default function Studio() {
         <TabsContent value="earnings"><Earnings policy={links?.policy} /></TabsContent>
       </Tabs>
       <ShareDialog share={share} onClose={() => setShare(null)} />
-    </div>
-  );
-}
-
-function InviteCard() {
-  const { t } = useI18n();
-  return (
-    <div className="hg-card flex flex-wrap items-center justify-between gap-3 p-4" data-testid="studio-invite-card">
-      <div className="flex min-w-0 items-start gap-3">
-        <UserPlus size={18} className="mt-0.5 shrink-0 text-hg-gold" />
-        <div className="min-w-0 text-sm text-ink">
-          <div className="font-semibold">{t("st.invite.t")}</div>
-          <div className="text-muted2">{t("st.invite.d")}</div>
-        </div>
-      </div>
-      <Link to="/app/referral" className={BTN} data-testid="studio-invite-link">{t("st.invite.open")}</Link>
     </div>
   );
 }
@@ -157,7 +140,7 @@ function MyLinks({ data, onShare }) {
   return (
     <div className="mt-3 space-y-3">
       <p className="text-xs text-muted2" data-testid="studio-policy">{data.policy?.text}</p>
-      <p className="text-xs text-muted2" data-testid="studio-links-note">A link's orders are the orders, for any product, from customers whose first HomeGenie link was this one, placed in their {data.policy?.window_days ?? 15} days. Visits are approximate and never earn.</p>
+      <p className="text-xs text-muted2" data-testid="studio-links-note">A link's orders are orders placed through this link (each opening is valid for {data.policy?.window_days ?? 15} days) that are credited to you. A customer's first paid purchase through a valid link decides their HomeGenie for later purchases too. Visits are approximate and never earn.</p>
       {!data.links.length && <p className="text-sm text-muted2" data-testid="studio-links-empty">You have no links yet. Choose a product and tap "Get my link".</p>}
       {data.links.map((lk) => (
         <div key={lk.code} className="hg-card p-4" data-testid={`studio-link-${lk.code}`}>

@@ -123,6 +123,8 @@ import rewards  # noqa: E402  (work order 2026-12-10: reward catalogue and point
 app.include_router(rewards.router)
 import vendor_promotions  # noqa: E402  (work order 2026-12-10: vendor-proposed promotions, admin review)
 app.include_router(vendor_promotions.router)
+import hg_admin  # noqa: E402  (work order 2026-12-11: read-only admin oversight of HomeGenie earnings, winners, legacy inventory)
+app.include_router(hg_admin.router)
 
 _cors_raw = os.environ.get("CORS_ALLOWED_ORIGINS") or os.environ.get("CORS_ORIGINS", "")
 _cors = [o.strip() for o in _cors_raw.split(",") if o.strip() and o.strip() != "*"]

@@ -1,7 +1,9 @@
 """Phase 14: one registration rule across /send-otp, /register and /register-request.
 
-The referral ID is OPTIONAL. A blank referral creates no sponsor link and no default sponsor. A given referral must
-be an active admin code or an active member, and is attributed exactly once when the account is created. OTPs are
+Owner work order 2026-12-11 (Part 3): the inviter / team structure is RETIRED. A referral (sponsor) code sent by an older app
+or link is IGNORED by all three routes: it is not validated, not stored, not counted and creates no referral relationship, so no
+account is ever placed "under" another. (Before: a given code had to be an active admin code or an active member and was
+attributed once.) Earnings come only from purchases: the 30 % benefit and the 10 % product-link commission. OTPs are
 delivered only through the TEST adapter (SMS_TEST_ADAPTER=true on a *_test database) and are never in a response.
 
 In-process, THROWAWAY database (dropped at the end); needs MONGO_URL in the environment.
@@ -98,34 +100,23 @@ def test_request_without_referral_creates_an_active_account_with_no_sponsor(c):
     assert login.status_code == 200 and login.json().get("token")          # immediate login, no admin approval
 
 
-def test_request_with_valid_member_referral_attributes_the_sponsor(c):
-    r = _reg_request(c, "9100007102", sponsor_id=GREEN_ID.lower())
-    assert r.status_code == 200, r.text
-    user = _user(c, "9100007102")
-    assert user["sponsor_id"] == GREEN_ID
-    sponsor = _run(c, lambda: db.users.find_one({"distributor_id": GREEN_ID}))
-    assert user["sponsor_user_id"] == sponsor["id"]
-    assert _run(c, lambda: db.referral_relationships.find_one({"referred_user_id": user["id"], "sponsor_id": sponsor["id"]}))
+def _no_inviter(c, mobile):
+    user = _user(c, mobile)
+    assert user, "the account must be created"
+    assert user.get("sponsor_id") is None and user.get("sponsor_user_id") is None
+    assert _run(c, lambda: db.referral_relationships.count_documents({"referred_user_id": user["id"]})) == 0
+    return user
 
 
-def test_request_with_valid_admin_code_counts_one_use(c):
+@pytest.mark.parametrize("mobile,code", [("9100007102", GREEN_ID.lower()), ("9100007103", CODE), ("9100007104", "NOSUCH99"),
+                                         ("9100007105", RED_ID)])
+def test_request_ignores_any_inviter_code(c, mobile, code):
     before = _code_uses(c)
-    assert _reg_request(c, "9100007103", sponsor_id=CODE).status_code == 200
-    assert _code_uses(c) == before + 1
-    assert _user(c, "9100007103")["sponsor_id"] == CODE
-
-
-def test_request_with_unknown_referral_is_refused_and_creates_nothing(c):
-    r = _reg_request(c, "9100007104", sponsor_id="NOSUCH99")
-    assert r.status_code == 400 and "Invalid referral" in r.json()["detail"]
-    assert _user(c, "9100007104") is None
-    assert _run(c, lambda: db.registration_requests.find_one({"mobile": "9100007104"})) is None
-
-
-def test_request_with_inactive_member_referral_is_refused(c):
-    r = _reg_request(c, "9100007105", sponsor_id=RED_ID)
-    assert r.status_code == 400 and "inactive member" in r.json()["detail"]
-    assert _user(c, "9100007105") is None
+    r = _reg_request(c, mobile, sponsor_id=code)
+    assert r.status_code == 200, r.text
+    _no_inviter(c, mobile)
+    assert _code_uses(c) == before                                                            # an admin code is not counted
+    assert _run(c, lambda: db.notifications.count_documents({"title": {"$regex": "referral", "$options": "i"}})) == 0
 
 
 def test_request_duplicate_mobile_and_email_are_refused(c):
@@ -143,16 +134,11 @@ def test_send_otp_without_referral_sends_by_sms_and_returns_no_code(c):
     assert len(_otp_for(c, "9100007201")) == 6
 
 
-def test_send_otp_checks_referral_but_never_counts_it(c):
+def test_send_otp_ignores_any_inviter_code(c):
     before = _code_uses(c)
     assert _send_otp(c, "9100007202", sponsor_id=CODE).status_code == 200
-    assert _code_uses(c) == before                                                            # no double counting at send time
-
-
-def test_send_otp_with_invalid_referral_sends_nothing(c):
-    r = _send_otp(c, "9100007203", sponsor_id="NOSUCH99")
-    assert r.status_code == 400
-    assert _run(c, lambda: db.test_sms_outbox.find_one({"mobile": "9100007203"})) is None
+    assert _send_otp(c, "9100007203", sponsor_id="NOSUCH99").status_code == 200            # no longer refused: ignored
+    assert _code_uses(c) == before
 
 
 # ---------------------------------------------------------------- /register (OTP)
@@ -166,31 +152,15 @@ def test_register_without_referral_has_no_sponsor_and_logs_in_immediately(c):
     assert c.post("/api/auth/login", json={"email": "9100007301@example.com", "password": PW}).status_code == 200
 
 
-def test_register_with_valid_member_referral_attributes_and_persists(c):
-    assert _send_otp(c, "9100007302", sponsor_id=GREEN_ID).status_code == 200
-    r = _register(c, "9100007302", _otp_for(c, "9100007302"), sponsor_id=GREEN_ID)
-    assert r.status_code == 200, r.text
-    user = _user(c, "9100007302")
-    assert user["sponsor_id"] == GREEN_ID
-    assert _run(c, lambda: db.referral_relationships.find_one({"referred_user_id": user["id"]}))
-
-
-def test_register_with_valid_admin_code_counts_exactly_one_use(c):
+@pytest.mark.parametrize("mobile,code", [("9100007302", GREEN_ID), ("9100007303", CODE), ("9100007304", "NOSUCH99")])
+def test_register_ignores_any_inviter_code(c, mobile, code):
     before = _code_uses(c)
-    assert _send_otp(c, "9100007303", sponsor_id=CODE).status_code == 200
-    assert _register(c, "9100007303", _otp_for(c, "9100007303"), sponsor_id=CODE).status_code == 200
-    assert _code_uses(c) == before + 1
-
-
-def test_register_with_invalid_referral_does_not_consume_the_otp(c):
-    assert _send_otp(c, "9100007304").status_code == 200
-    otp = _otp_for(c, "9100007304")
-    bad = _register(c, "9100007304", otp, sponsor_id="NOSUCH99")
-    assert bad.status_code == 400 and "Invalid referral" in bad.json()["detail"]
-    assert _user(c, "9100007304") is None
-    good = _register(c, "9100007304", otp)                                                    # same code, referral left blank
-    assert good.status_code == 200, good.text
-    assert _user(c, "9100007304")["sponsor_id"] is None
+    assert _send_otp(c, mobile, sponsor_id=code).status_code == 200
+    r = _register(c, mobile, _otp_for(c, mobile), sponsor_id=code)
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["sponsor_id"] is None
+    _no_inviter(c, mobile)
+    assert _code_uses(c) == before
 
 
 def test_register_with_wrong_otp_is_refused(c):

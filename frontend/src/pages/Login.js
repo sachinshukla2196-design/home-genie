@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
 import { Check, Eye, EyeOff, UserPlus } from "lucide-react";
@@ -8,13 +8,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useI18n } from "@/context/I18nContext";
 import { useAuth } from "@/context/AuthContext";
-import { homeRouteFor } from "@/lib/homeRoute";
+import { afterLoginRoute } from "@/lib/homeRoute";
 import { API, apiError } from "@/lib/api";
 
 export default function Login() {
   const { t, lang, setLang } = useI18n();
   const { applyAuth } = useAuth();
   const navigate = useNavigate();
+  const { search } = useLocation();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
@@ -31,7 +32,7 @@ export default function Login() {
       const { data } = await API.post("/auth/login", { email: em, password: pw });
       applyAuth(data);
       toast.success(t("auth.welcomeBack"));
-      navigate(homeRouteFor(data.user));
+      navigate(afterLoginRoute(data.user, search));
     } catch (err) {
       toast.error(apiError(err));
     } finally {

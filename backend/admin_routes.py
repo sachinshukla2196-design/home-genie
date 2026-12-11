@@ -1150,7 +1150,7 @@ async def activate_registration(r: dict, approver: Optional[dict] = None) -> str
             "account_status": "active",
             "mobile_verified": bool(r.get("mobile_verified")), "email_verified": bool(r.get("email_verified")),
             "google_linked": bool(r.get("google_linked")),
-            "sponsor_id": None if is_customer else (r.get("sponsor_id") or None), "sponsor_user_id": None,
+            "sponsor_id": None, "sponsor_user_id": None,          # inviter links retired 2026-12-11 (auth_routes.INVITER_LINKS_RETIRED)
             "address": r.get("address", ""), "state": r.get("state", ""), "city": r.get("city", ""),
             "pincode": r.get("pincode", ""), "aadhaar_number": r.get("aadhaar_number", ""), "kyc_status": "not_started",
             "profile_complete": bool(r.get("email")), "created_at": now_iso(), "updated_at": now_iso(),
@@ -1160,29 +1160,8 @@ async def activate_registration(r: dict, approver: Optional[dict] = None) -> str
         except Exception:
             raise HTTPException(status_code=400, detail="Could not create distributor (possibly a duplicate email or mobile). Please check and try again.")
         await get_or_create_wallet(user["id"])
-        # HOME GENIES: approval records the sponsor link only. No reward is paid. Customers never get a sponsor link.
-        sp_did = None if is_customer else r.get("sponsor_id")
-        if sp_did:
-            rc = await db.referral_codes.find_one({"code": sp_did, "active": True})
-            if rc:
-                sponsor = await db.users.find_one({"id": rc.get("created_by")}) or await db.users.find_one({"role": "super_admin"})
-                parent_label = rc["code"]  # the referral code itself is the recorded parent
-                await db.referral_codes.update_one({"code": sp_did}, {"$inc": {"uses": 1}})  # counted once, when the account is created
-            else:
-                sponsor = await db.users.find_one({"distributor_id": sp_did})
-                parent_label = sp_did
-            if sponsor:
-                await db.users.update_one({"id": user["id"]},
-                                          {"$set": {"sponsor_user_id": sponsor["id"], "sponsor_distributor_id": parent_label}})
-                if not await db.referral_relationships.find_one({"referred_user_id": user["id"]}):
-                    await db.referral_relationships.insert_one({
-                        "id": new_id(), "sponsor_id": sponsor["id"],
-                        "sponsor_distributor_id": parent_label,
-                        "referred_user_id": user["id"], "referred_distributor_id": did,
-                        "commission_paid": False, "created_at": now_iso(),
-                    })
-                # HOME GENIES: no reward is paid for a registration. Recruitment alone
-                # never generates commission — only the sponsor link is recorded above.
+        # Owner work order 2026-12-11: no inviter / sponsor link is recorded for a new account (not even from an older pending
+        # request that carried one) and no referral relationship is created. Earlier links are history only.
     await db.registration_requests.update_one({"id": r["id"]},
         {"$set": {"status": "approved", "distributor_id": did, "approved_by": (approver or {}).get("id") or "auto",
                   "approved_at": now_iso()}})

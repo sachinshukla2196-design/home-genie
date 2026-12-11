@@ -886,6 +886,29 @@ async def live_banners():
     return {"banners": [{"campaign_id": c["id"], **c["banner"]} for c in rows]}
 
 
+@router.get("/promotions/for-product/{product_id}")
+async def offers_for_product(product_id: str):
+    """Published customer offers that apply to one product (owner work order 2026-12-11: a customer - including one who arrived
+    through a HomeGenie link - sees the offers running on the website). Live campaigns that name this product, or its category,
+    or that target the whole shop. Public content only. Campaigns carrying a COUPON are left out: coupon checkout is disabled
+    (OD-P08-02), so no coupon may be presented as usable. No discount is applied by this endpoint or at checkout."""
+    from shop_routes import SHOP_VISIBLE
+    p = await db.products.find_one({"id": product_id, **SHOP_VISIBLE}, {"_id": 0, "id": 1, "category": 1})
+    if not p:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    now = _now()
+    rows = await db.marketing_campaigns.find(
+        {"status": "published", "starts_at": {"$lte": now}, "ends_at": {"$gt": now}, "coupon": None,
+         "$or": [{"product_ids": p["id"]}, {"categories": p.get("category")},
+                 {"$and": [{"product_ids": {"$in": [None, []]}}, {"categories": {"$in": [None, []]}}]}]},
+        {"_id": 0, "id": 1, "name": 1, "summary": 1, "banner": 1, "ends_at": 1, "min_order_paise": 1, "audience": 1}
+    ).sort([("starts_at", -1)]).to_list(5)
+    return {"offers": [{"campaign_id": c["id"], "title": (c.get("banner") or {}).get("title") or c["name"],
+                        "summary": c.get("summary") or (c.get("banner") or {}).get("subtitle") or "", "ends_at": c["ends_at"],
+                        "min_order_paise": c.get("min_order_paise") or 0, "audience": c.get("audience")} for c in rows],
+            "note": "Offers are informational. No discount is applied at checkout yet."}
+
+
 class EventIn(BaseModel):
     kind: str            # view | click
     visitor: str = Field(min_length=8, max_length=64)

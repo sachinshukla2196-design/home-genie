@@ -122,7 +122,7 @@ export function PillarsSection({ t, navigate }) {
             // the wipe, photo zoom and copy below follow it as one orchestrated sequence.
             <motion.div key={p.key} className={`relative ${p.span}`} initial="hidden" whileInView="show" viewport={VIEW} custom={i}>
               <motion.div variants={wipe} custom={i} className="h-full w-full">
-              <TiltCard disabled={reduce} onClick={() => navigate(`/login?next=products&category=${encodeURIComponent(p.cat)}`)}
+              <TiltCard disabled={reduce} onClick={() => navigate(`/shop?category=${encodeURIComponent(p.cat)}`)}
                 className="group relative block h-full w-full overflow-hidden rounded-3xl border border-white/15 text-left shadow-lift outline-none transition-shadow duration-500 hover:shadow-[0_30px_60px_-20px_rgba(92,58,38,0.6)] focus-visible:ring-2 focus-visible:ring-hg-lavender"
                 data-testid={`pillar-${i + 1}`} aria-label={`${t(`${p.key}.t`)} — ${t(`${p.key}.d`)}`}>
                 <motion.span variants={zoom} custom={i} className="absolute inset-0 block">

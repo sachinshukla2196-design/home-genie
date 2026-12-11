@@ -867,3 +867,20 @@ Decisions: OD-ALIGN-01 and OD-ALIGN-05 are decided by the founder; OD-ATTR-01 â€
   but on a product page the header only says "Shop". The product h1 is now exempt (`.hg-keep-h1`). This was an existing defect.
 - The dashboard's recent transactions printed raw type codes ("HG LINK COMMISSION"). They now use en/hi labels (`txn.*`).
 
+
+## Final business model, legacy retirement, demo catalogue and Shop (owner work order 2026-12-11; uncommitted)
+Full report: [HOME_GENIES_FINAL_MODEL_SHOP_AND_DEMO_REPORT.md](HOME_GENIES_FINAL_MODEL_SHOP_AND_DEMO_REPORT.md).
+- Backend: `discovery.py` (featured sort, exact-SKU match, partial-text fallback over name / description / category / SKU /
+  attributes, variant-aware attribute filters and facets, `GET /api/catalog/tree`); `marketing_studio.py`
+  (`GET /api/promotions/for-product/{id}`, coupon campaigns excluded); `auth_routes.py` + `admin_routes.py` (inviter codes ignored, no
+  relationship recorded); `wallet_routes.py` (statement states and per-product lines, retired team records apart; `/api/referral`
+  without counts); `rewards.py` (team records not pending); `commission.py` (`product_lines`, amounts unchanged); new `hg_admin.py`
+  (read-only admin oversight) and `scripts/legacy_commission_inventory.py`; `scripts/run_local_demo.sh`.
+- Demo: 32 products / 64 images, attributes, featured section, scenarios 15-20 (`demo_environment.py`, `demo_catalogue_data.py`,
+  `frontend/demo-assets/make_variants.py`, `render_products.py --force`).
+- Frontend: `components/shop/Catalogue.js`, `pages/Shop.js` (`/shop`, `/shop/:id`), `ProductDetail.js` (gallery, breadcrumbs,
+  details, availability, offers), Landing SHOP button, Login `?next=` (internal paths only, `lib/homeRoute.afterLoginRoute`), Invite
+  page / nav / card and registration inviter field removed, `pages/admin/AdminHomeGenie.js`, statement UI, 60+ en/hi strings.
+- Tests: new `tests/test_shop_and_hg_admin.py`; `test_registration_referral.py` and live `test_regrequest_flow.py` now assert that
+  inviter codes are ignored; `test_demo_catalogue.py` for 32 products and 20 scenarios; frontend `Catalogue.test.js`,
+  `homeRoute.test.js`.

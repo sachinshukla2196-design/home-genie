@@ -4,7 +4,7 @@ import { motion } from "framer-motion";
 import {
   LayoutDashboard, ShoppingBag, Package, Coins, Share2, Banknote, Gift, Home, ShieldCheck,
   Bell, User, LogOut, ChevronLeft, ShoppingCart,
-  Heart, MapPin, UserPlus, BookOpen,
+  Heart, MapPin, BookOpen,
 } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import { useI18n } from "@/context/I18nContext";
@@ -25,7 +25,6 @@ const NAV = [
   { to: "/app/withdrawals", icon: Banknote, key: "nav.withdrawals", homegenie: true },
   { to: "/app/kyc", icon: ShieldCheck, key: "nav.kyc", homegenie: true },
   { to: "/app/studio", icon: Share2, key: "nav.studio", homegenie: true },
-  { to: "/app/referral", icon: UserPlus, key: "nav.referral", homegenie: true },
   { to: "/app/learn", icon: BookOpen, key: "nav.learn" },
   { to: "/app/notifications", icon: Bell, key: "nav.notifications" },
   { to: "/app/profile", icon: User, key: "nav.profile" },
@@ -43,7 +42,7 @@ const BOTTOM_RIGHT = [
 
 const TITLES = [
   ["/app/products", "nav.shop"], ["/app/rewards", "nav.rewards"], ["/app/orders", "nav.orders"],
-  ["/app/wallet", "nav.wallet"], ["/app/withdrawals", "nav.withdrawals"], ["/app/referral", "nav.referral"], ["/app/studio", "nav.studio"],
+  ["/app/wallet", "nav.wallet"], ["/app/withdrawals", "nav.withdrawals"], ["/app/studio", "nav.studio"],
   ["/app/notifications", "nav.notifications"], ["/app/profile", "nav.profile"], ["/app/cart", "nav.cart"],
   ["/app/checkout", "nav.checkout"], ["/app/addresses", "nav.addresses"], ["/app/wishlist", "nav.wishlist"],
 ];
