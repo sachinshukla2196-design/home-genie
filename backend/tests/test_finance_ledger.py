@@ -59,6 +59,8 @@ def c():
                 u = {"id": new_id(), "distributor_id": did, "full_name": did, "mobile": mobile, "email": None,
                      "password_hash": hash_password("Pass-1234x"), "role": role, "status": status, "account_status": "active",
                      "created_at": now_iso(), "updated_at": now_iso()}
+                if u.get("role") == "distributor" and u.get("status") == "green":   # an established HG (qualifying purchase done)
+                    u["hg_qualification"] = {"order_id": "pre-existing", "status": "confirmed", "kind": "first", "benefit": True}
                 await db.users.insert_one(dict(u))
                 return u
 
@@ -254,8 +256,12 @@ def test_vendors_see_only_their_own_ledger_and_cannot_write_anything(c):
 
 
 def test_support_admins_can_view_but_not_change_finances(c):
+    # Phase 5 need-to-know (instruction section 12): support admins no longer read vendor balances, ledgers or settlements either
     h = _hdr(S["supp"]["id"])
-    assert c.get("/api/admin/finance/vendors", headers=h).status_code == 200
+    assert c.get("/api/admin/finance/vendors", headers=h).status_code == 403
+    assert c.get(f"/api/admin/finance/vendors/{S['va']['id']}/ledger", headers=h).status_code == 403
+    assert c.get("/api/admin/finance/settlements", headers=h).status_code == 403
+    assert c.get("/api/admin/finance/vendors", headers=_hdr(S["fin"]["id"])).status_code == 200
     assert c.post(f"/api/admin/finance/vendors/{S['va']['id']}/adjustments", headers=h, json={"amount": 5, "reason": "not allowed"}).status_code == 403
     assert c.put("/api/admin/finance/policy", headers=h, json={"active": True}).status_code == 403
 
@@ -273,7 +279,7 @@ def test_adjustments_are_audited_idempotent_and_reversible_never_edited(c):
     assert [e["amount_paise"] for e in adj] == [-1250, 1250]                                     # history kept, net zero
     assert c.post(url, headers=_hdr(S["fin"]["id"]), json={"amount": 0, "reason": "zero not allowed"}).status_code == 400
     assert c.post(url, headers=_hdr(S["fin"]["id"]), json={"amount": 5, "reason": "x"}).status_code == 422
-    assert c.post(url, headers=_hdr(S["fin"]["id"]), json={"amount": 5, "reason": "bad link", "reverses": "nope"}).status_code == 404
+    assert c.post(url, headers=_hdr(S["fin"]["id"]), json={"amount": 5, "reason": "bad link", "reverses": "nope", "evidence": "Ref 1"}).status_code == 404
     assert c.post(f"/api/admin/finance/vendors/nope/adjustments", headers=_hdr(S["fin"]["id"]), json={"amount": 5, "reason": "no vendor"}).status_code == 404
     assert c.portal.call(lambda: db.audit_logs.count_documents({"action": "vendor_ledger_adjustment"})) >= 2
     assert not c.portal.call(lambda: db.vendor_ledger.find_one({"id": r["entry"]["id"], "status": {"$ne": "posted"}}))
@@ -282,7 +288,7 @@ def test_adjustments_are_audited_idempotent_and_reversible_never_edited(c):
 # ====================================================================== settlements
 def _adjust(c, url, body, maker="fin", checker="fin2"):
     """Decision 4: an adjustment is requested by one finance admin and approved by another; returns the resulting entry."""
-    r = c.post(url, headers=_hdr(S[maker]["id"]), json=body)
+    r = c.post(url, headers=_hdr(S[maker]["id"]), json={"evidence": "Inspection report IR-1", **body})   # Phase 5: evidence mandatory
     if r.status_code != 200:
         return r.status_code, None
     a = r.json()["approval"]

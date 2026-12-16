@@ -91,6 +91,7 @@ app.include_router(governance_routes.router)
 import activation_routes
 app.include_router(activation_routes.router)
 app.include_router(activation_routes.me_router)   # the member's own activation status (read-only)
+app.include_router(activation_routes.compliance_router)   # Phase 5: admin compliance suspension / reactivation / history
 import vendor_onboarding  # noqa: E402
 app.include_router(vendor_onboarding.router)
 import contact_change  # noqa: E402

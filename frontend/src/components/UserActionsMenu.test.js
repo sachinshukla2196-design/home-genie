@@ -22,7 +22,14 @@ describe("which actions each row offers", () => {
   });
 
   test("an active (GREEN) HomeGenie has no approve entry", () => {
-    expect(userRowActions(active, ROLE("admin"))).toEqual(["edit", "resetPassword", "credit", "block", "delete"]);
+    // Phase 5: an approved HomeGenie offers the compliance suspension to an approver; once suspended, reactivation instead
+    expect(userRowActions(active, ROLE("admin"))).toEqual(["edit", "suspend", "resetPassword", "credit", "block", "delete"]);
+    const held = { ...active, hg_suspensions: { compliance: { since: "2026-12-16" } } };
+    expect(userRowActions(held, ROLE("super_admin"))).toContain("reactivate");
+    expect(userRowActions(held, ROLE("super_admin"))).not.toContain("suspend");
+    for (const r of ["accounts_admin", "support_admin"]) {
+      expect(userRowActions(active, ROLE(r))).not.toContain("suspend");
+    }
   });
 
   test("a blocked account offers Unblock instead of Block, never both", () => {

@@ -13,7 +13,7 @@ import { useI18n } from "@/context/I18nContext";
 import { API, apiError } from "@/lib/api";
 import { trackedLinkUrl } from "@/lib/sellerRef";
 import { shareTargets } from "@/lib/campaignRef";
-import { ActivationCard } from "@/components/ActivationCard";
+import { ActivationCard, hgProgramme } from "@/components/ActivationCard";
 
 const rs = (paise) => `₹${(Number(paise || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const money = (v) => `₹${Number(v || 0).toLocaleString("en-IN")}`;
@@ -34,7 +34,7 @@ export default function Studio() {
   const [links, setLinks] = useState(null);
   const loadLinks = useCallback(() => API.get("/homegenie/links").then(({ data }) => setLinks(data)).catch((e) => toast.error(apiError(e))), []);
   useEffect(() => { loadLinks(); }, [loadLinks]);
-  const active = user?.role === "distributor" && user?.status === "green";
+  const active = hgProgramme(user).canShare;            // approved AND the qualifying purchase is paid (the server enforces it too)
 
   return (
     <div className="space-y-5" data-testid="studio-page">

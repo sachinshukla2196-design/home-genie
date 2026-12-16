@@ -68,6 +68,8 @@ def _request(c, amount=100.0):
 
 
 def _act(c, who, wid, action, ref=None, note=""):
+    if action == "reject" and not note:
+        note = "Rejected in the test (reason)"       # Phase 5: a rejection reason is mandatory (instruction section 9)
     body = {"action": action, "note": note}
     if ref is not None:
         body["payout_reference"] = ref
@@ -315,7 +317,7 @@ def test_approve_racing_reject_ends_in_one_consistent_state(c):
 
     async def race():
         return await asyncio.gather(admin_routes.review_withdrawal(wid, admin_routes.WithdrawalReview(action="approve"), None, admin=_admin("sup")),
-                                    admin_routes.review_withdrawal(wid, admin_routes.WithdrawalReview(action="reject"), None, admin=_admin("fin")),
+                                    admin_routes.review_withdrawal(wid, admin_routes.WithdrawalReview(action="reject", note="Rejected in the test (reason)"), None, admin=_admin("fin")),
                                     return_exceptions=True)
     _run(c, race)
     w = _wd(c, wid)

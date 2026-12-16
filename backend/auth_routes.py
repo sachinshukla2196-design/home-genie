@@ -570,6 +570,11 @@ async def admin_login(body: AdminLoginBody, request: Request):
 @router.get("/me")
 async def me(user: dict = Depends(get_current_user)):
     out = clean_user(user)
+    if isinstance(out.get("hg_approval"), dict):     # the admin's suitability assessment is internal: the member sees only that/when
+        out["hg_approval"] = {k: v for k, v in out["hg_approval"].items() if k in ("approved_at", "rule")}
+    comp = (out.get("hg_suspensions") or {}).get("compliance")
+    if isinstance(comp, dict):                       # Phase 5: the compliance reason, evidence and acting admin are internal
+        out["hg_suspensions"] = {**out["hg_suspensions"], "compliance": {"since": comp.get("since")}}
     if user.get("must_change_password"):
         from governance_routes import forced_change_needs_otp
         out["password_change_otp_required"] = forced_change_needs_otp(user)

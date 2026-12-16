@@ -85,7 +85,8 @@ def _user(**extra):
     uid = new_id()
     return {"id": uid, "distributor_id": "D" + uid[:7].upper(), "full_name": "Test", "mobile": "9" + f"{secrets.randbelow(10**9):09d}",
             "email": f"d{uid[:8]}@example.com", "password_hash": hash_password("Dist-Pass-1234"), "role": "distributor",
-            "status": "green", "account_status": "active", "created_at": now_iso(), "updated_at": now_iso(), **extra}
+            "status": "green", "account_status": "active", "created_at": now_iso(), "updated_at": now_iso(),
+            "hg_qualification": {"order_id": "pre-existing", "status": "confirmed", "kind": "first", "benefit": True}, **extra}   # an established HG (qualifying purchase done)
 
 
 def _tree(c):
@@ -97,14 +98,32 @@ def _tree(c):
     return {"team": team, "referrer": referrer, "seller": seller, "buyer": buyer}
 
 
-def _order(c, tree, **extra):
+def _order(c, tree, plan=True, **extra):
     oid = new_id()
     order = {"id": oid, "order_number": "DS-" + oid[:6].upper(), "user_id": tree["buyer"]["id"],
              "seller_user_id": tree["seller"]["id"], "payment_status": "paid", "subtotal": SUBTOTAL_P / 100,
              "subtotal_paise": SUBTOTAL_P, "total": 1180.0, "total_paise": 118000, "refunded_paise": 0, "refunded_amount": 0.0,
              "fulfilments": [], "created_at": now_iso(), **extra}
     _run(c, lambda: db.orders.insert_one(dict(order)))
+    if plan:
+        _historical_plan(c, tree, order)
     return order
+
+
+def _historical_plan(c, tree, order):
+    """Model v3 never pays two people on one order. These crash tests therefore run on a HISTORICAL plan frozen under the retired
+    v1 rule before 2026-12-10 (30 % to the link HomeGenie, 10 % to its inviter) - real legacy data that resume_distribution must
+    still finish exactly once after any crash. New orders never create such a plan (tests/test_hg_programme.py)."""
+    base = order["subtotal_paise"]
+    items = [{"type": typ, "label": label, "user_id": tree[who]["id"], "distributor_id": tree[who]["distributor_id"], "percent": pct,
+              "amount_paise": base * int(pct) // 100, "base_paise": base, "seller_user_id": tree["seller"]["id"],
+              "seller_distributor_id": tree["seller"]["distributor_id"]}
+             for typ, label, who, pct in (("COMMISSION_DIRECT", "Direct sales commission", "seller", 30.0),
+                                          ("COMMISSION_REFERRAL", "Referral commission", "referrer", 10.0))]
+    _run(c, lambda: db.commission_plans.insert_one({"_id": order["id"], "order_id": order["id"], "order_number": order["order_number"],
+                                                    "items": items, "funding": {}, "eligibility_rule": "distributor_green_v1",
+                                                    "base_paise": base, "base": base / 100, "currency_symbol": "Rs ", "window": 7,
+                                                    "created_at": "2026-12-01T00:00:00+00:00", "completed_at": None}))
 
 
 def _distribute(c, tree, order):
@@ -270,7 +289,7 @@ def test_9_a_fully_completed_order_retried_creates_no_additional_credits(c):
 # ================================================================ historical and interplay cases
 def test_historical_flag_without_a_plan_is_never_reissued_and_is_reported(c):
     t = _tree(c)
-    order = _order(c, t, commissions_paid=True)                                       # flagged before this change
+    order = _order(c, t, plan=False, commissions_paid=True)                           # flagged before plans existed
     assert _distribute(c, t, order)["credited"] == 0
     assert _commission_docs(c, order) == []
     audit = _run(c, wallet_reconcile.distribution_audit)

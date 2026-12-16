@@ -247,7 +247,7 @@ async def _create_order(body: CreateOrder, request: Request, user: dict):
     # HomeGenie if a paid purchase already decided one, otherwise the most recently opened link that still counts (provisional
     # until the payment is confirmed). Only an active HomeGenie who is not the buyer.
     from homegenie_sharing import resolve_order_attribution, bind_order_attribution
-    from commission import is_commission_eligible
+    from hg_programme import personal_qualifying_at_order
     attribution = await resolve_order_attribution(user, body.attribution_token)
     seller_user_id, seller_did = attribution["seller_user_id"], attribution["seller_distributor_id"]
     marketing = dict(attribution["marketing"] or {})
@@ -277,9 +277,11 @@ async def _create_order(body: CreateOrder, request: Request, user: dict):
         "address": address,
         "seller_user_id": seller_user_id,
         "seller_distributor_id": seller_did,
-        # commission model v2 (founder work order 2026-12-10): the buyer's own 30 % direct-purchase benefit needs the buyer to be an
-        # ACTIVE HomeGenie when the order is placed (decided here, by the server, never by the client) and when it is paid
-        "commission_model": "v2", "hg_benefit_at_order": is_commission_eligible(user),
+        # current model (owner decisions 2026-12-15, hg_programme): could this be the buyer's QUALIFYING purchase as an approved
+        # HomeGenie (>= Rs 2,500 product value excluding GST, personal - not through another HG's link)? Decided here by the server,
+        # never by the client, and claimed atomically when the payment is confirmed (only the first one earns the 30 %).
+        "commission_model": "v3",
+        "hg_personal_qualifying": personal_qualifying_at_order(user, subtotal_p, attribution["marketing"]),
         **({"marketing": marketing} if marketing else {}),
         "payment_method": "cod" if cod else "online",
         "cod_fee": cod_fee, "cod_fee_paise": cod_fee_p,
@@ -736,7 +738,10 @@ async def _reverse_commission(c: dict, event: dict, order: dict) -> int:
         room_p = credited_p - done_p
         from cod_rules import refund_basis_paise
         total_p = refund_basis_paise(order, paise_of(order, "total_paise", "total"))   # goods value, without the COD fee (C-11)
-        claw_p = min(room_p if event["closes_order"] else mul_ratio(credited_p, int(event["amount_paise"]), total_p), room_p)
+        # owner decisions 2026-12-15: ANY refund (full or partial) reverses the WHOLE 10 % sharing commission and the whole 30 %
+        # personal purchase benefit of the order; other (history) types keep the proportional rule they were created under
+        whole = event["closes_order"] or c.get("type") in ("HG_LINK_COMMISSION", "HG_PURCHASE_BENEFIT")
+        claw_p = min(room_p if whole else mul_ratio(credited_p, int(event["amount_paise"]), total_p), room_p)
         if claw_p <= 0:
             return 0
         new_done_p = done_p + claw_p
@@ -841,6 +846,9 @@ async def reverse_order_financials(order_id: str, actor: dict = None, request: R
         n += await _reverse_commission(c, event, order)
     from ledger import post_refund_shares
     await post_refund_shares(order, event)                 # idempotent per (refund event, vendor)
+    from commission import RETURN_WINDOW_KEY, release_days
+    from hg_programme import on_order_refunded
+    await on_order_refunded(order, release_days((await get_settings()).get(RETURN_WINDOW_KEY)))   # idempotent
     if not event.get("case_id"):                           # the one-step Refund action also settles any open refund case
         from returns_routes import confirm_open_cases_for_order
         await confirm_open_cases_for_order(order_id, event, (actor or {}).get("id", "system"))

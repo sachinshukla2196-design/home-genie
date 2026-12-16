@@ -56,6 +56,8 @@ def c():
                 u = {"id": new_id(), "distributor_id": did, "full_name": key, "mobile": "93" + new_id()[:8].replace("-", "1"), "email": None,
                      "password_hash": hash_password("Pass-1234x"), "role": role, "status": "green", "account_status": "active",
                      "created_at": now_iso(), "updated_at": now_iso()}
+                if u["role"] == "distributor" and u["status"] == "green":   # an established HG (qualifying purchase done)
+                    u["hg_qualification"] = {"order_id": "pre-existing", "status": "confirmed", "kind": "first", "benefit": True}
                 await db.users.insert_one(dict(u))
                 S[key] = u
             S["v"] = {"id": new_id(), "user_id": S["vu"]["id"], "vendor_code": "LCVND", "business_name": "Vendor LC", "status": "approved",
@@ -120,11 +122,10 @@ def _comms(c, oid):
 
 
 def _one_each(c, oid):
-    """Model v2: the buyer (an active HomeGenie) gets the 30 % direct-purchase benefit and the link owner the 10 % referral
-    commission - exactly one row of each, never a duplicate and never anyone else."""
+    """Model v3 (owner decisions 2026-12-15): through the seller's link the buyer (a qualified HomeGenie) is a customer, so only
+    the link owner's 10 % - exactly one row, never a duplicate, never anyone else, never 30 % and 10 % on one order."""
     rows = _comms(c, oid)
-    return sorted((r["type"], r["user_id"]) for r in rows) == sorted([("HG_LINK_COMMISSION", S["seller"]["id"]),
-                                                                       ("HG_PURCHASE_BENEFIT", S["cust"]["id"])])
+    return sorted((r["type"], r["user_id"]) for r in rows) == [("HG_LINK_COMMISSION", S["seller"]["id"])]
 
 
 def _sales(c, oid):
@@ -241,7 +242,7 @@ def test_the_cron_does_not_release_commission_for_a_cancelled_paid_order(c):
         assert cm["released_at"] is None and cm["status"] == "PENDING"
         assert _run(c, lambda: release_commission_now(cm["id"]))["ok"] is False
     _refund(c, o["id"])                                                      # the refund then claws them back from pending
-    assert [cm["status"] for cm in _comms(c, o["id"])] == ["REVERSED", "REVERSED"]
+    assert [cm["status"] for cm in _comms(c, o["id"])] == ["REVERSED"]                 # the link 10 % only (model v3)
     assert _wallet_consistent(c, S["seller"]["id"]) == {} and _wallet_consistent(c, S["cust"]["id"]) == {}
 
 

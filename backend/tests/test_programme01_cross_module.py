@@ -74,7 +74,8 @@ def reconcile(w, oid, pids=()):
         assert paid - fee - refunded - owed_not_supplied == goods, {"paid": paid, "cod_fee": fee, "refunded": refunded,
                                                                      "owed_not_supplied": owed_not_supplied, "ledger_goods": goods}
     for c in w.comms(oid):
-        expected = c["amount_paise"] * refunded / (o["total_paise"] or 1)
+        # owner decisions 2026-12-15: ANY refund on the order reverses the whole 10 % / 30 % (never a proportional part)
+        expected = c["amount_paise"] if refunded > 0 else 0
         assert abs(c.get("reversed_paise", 0) - expected) <= max(1, len(c.get("reversal_records", []))), (c, expected)
         assert c.get("released_paise", 0) <= c["amount_paise"] - c.get("reversed_paise", 0) + (c.get("released_paise", 0) if
                                                                                                 c.get("released_at") and
@@ -147,7 +148,9 @@ def test_04_vendor_a_delivered_vendor_b_returned_to_origin(w):
     assert w.confirm("fin2", case["id"], "UTR-X4-" + o["id"][:6]).status_code == 200
     w.run(release_due_points)
     r = reconcile(w, o["id"], [pa, pb])
-    assert r["refunded"] == 70000 and r["owed"] == 0 and all(c["released_at"] for c in w.comms(o["id"]))
+    # owner decision 2026-12-15: B's refund reverses the WHOLE 10 %, so nothing of it is ever released
+    assert r["refunded"] == 70000 and r["owed"] == 0
+    assert all(c["status"] == "REVERSED" and c["released_at"] is None for c in w.comms(o["id"]))
     # the vendor returns B's goods to stock after inspecting them
     assert w.c.post(f"/api/vendor/orders/{o['id']}/return-inspection", headers=hdr(S["uvb"]["id"]),
                     json={"received": True, "outcome": "resellable", "note": "Sealed, resellable"}).status_code == 200

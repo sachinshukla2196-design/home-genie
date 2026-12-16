@@ -50,6 +50,8 @@ def c():
                 u = {"id": new_id(), "distributor_id": did, "full_name": did, "mobile": mobile, "email": None,
                      "password_hash": hash_password("Pass-1234x"), "role": role, "status": status,
                      "account_status": "active", "created_at": now_iso(), "updated_at": now_iso()}
+                if u["role"] == "distributor" and u["status"] == "green":   # an established HG (qualifying purchase done)
+                    u["hg_qualification"] = {"order_id": "pre-existing", "status": "confirmed", "kind": "first", "benefit": True}
                 await db.users.insert_one(dict(u))
                 S[key] = u
             for key, mob, role, did in (("cust", "9100006001", "distributor", "D6CUST"), ("super", "9100006002", "super_admin", "D6SUPER"),
@@ -275,8 +277,11 @@ def _vendor_id(c):
 
 
 def test_wallet_credit_needs_a_second_finance_admin(c):
+    # Phase 5 (instruction section 12): a manual adjustment needs evidence and a SUPER ADMIN checker (was: any second finance admin)
     rid = "rq-" + new_id()[:16]
     body = {"distributor_id": "D6KYC", "amount": 120.0, "reason": "Goodwill for delay", "request_id": rid}
+    assert c.post("/api/admin/wallet/credit", json=body, headers=_hdr("fin")).status_code == 422          # evidence missing
+    body["evidence"] = "Support ticket T-4411"
     before = _run(c, lambda: db.wallet_transactions.count_documents({"op_key": f"admin_credit:{rid}"}))
     r = c.post("/api/admin/wallet/credit", json=body, headers=_hdr("fin"))
     assert r.status_code == 200 and r.json()["status"] == "pending_approval"
@@ -284,17 +289,22 @@ def test_wallet_credit_needs_a_second_finance_admin(c):
     assert _run(c, lambda: db.wallet_transactions.count_documents({"op_key": f"admin_credit:{rid}"})) == before   # nothing moved yet
     assert c.post(f"/api/admin/finance/approvals/{aid}/approve", json={}, headers=_hdr("fin")).status_code == 403   # maker != checker
     assert c.post(f"/api/admin/finance/approvals/{aid}/approve", json={}, headers=_hdr("sup")).status_code == 403   # finance only
-    assert c.post(f"/api/admin/finance/approvals/{aid}/approve", json={}, headers=_hdr("fin2")).status_code == 200
+    assert c.post(f"/api/admin/finance/approvals/{aid}/approve", json={}, headers=_hdr("fin2")).status_code == 403   # not a super admin
+    assert _run(c, lambda: db.wallet_transactions.count_documents({"op_key": f"admin_credit:{rid}"})) == before
+    assert c.post(f"/api/admin/finance/approvals/{aid}/approve", json={}, headers=_hdr("super")).status_code == 200
     assert _run(c, lambda: db.wallet_transactions.count_documents({"op_key": f"admin_credit:{rid}"})) == 1
     assert c.post(f"/api/admin/finance/approvals/{aid}/approve", json={}, headers=_hdr("super")).status_code == 409   # once only
     log = _run(c, lambda: db.audit_logs.find_one({"action": "financial_action_approved", "entity_id": aid}))
-    assert log["new_value"]["maker_id"] == S["fin"]["id"] and log["user_id"] == S["fin2"]["id"]
+    assert log["new_value"]["maker_id"] == S["fin"]["id"] and log["user_id"] == S["super"]["id"]
+    stored = _run(c, lambda: db.financial_approvals.find_one({"_id": aid}))
+    assert stored["evidence"] == "Support ticket T-4411"
 
 
 def test_vendor_adjustment_needs_a_second_finance_admin_and_can_be_rejected(c):
     vid = _vendor_id(c)
     url = f"/api/admin/finance/vendors/{vid}/adjustments"
-    r = c.post(url, json={"amount": -50, "reason": "Damaged packaging deduction"}, headers=_hdr("fin2"))
+    assert c.post(url, json={"amount": -50, "reason": "Damaged packaging deduction"}, headers=_hdr("fin2")).status_code == 422  # evidence
+    r = c.post(url, json={"amount": -50, "reason": "Damaged packaging deduction", "evidence": "Inspection report IR-22"}, headers=_hdr("fin2"))
     assert r.status_code == 200 and r.json()["status"] == "pending_approval"
     aid = r.json()["approval"]["id"]
     assert _run(c, lambda: db.vendor_ledger.count_documents({"vendor_id": vid, "type": "ADJUSTMENT"})) == 0
@@ -374,8 +384,9 @@ def test_customer_can_log_in_and_shop_but_never_earn_withdraw_or_activate(c):
                                                         "user_id": S["shopper"]["id"], "amount": o.json()["total"],
                                                         "status": "initiated", "payment_status": "pending", "created_at": now_iso()}))
     _run(c, lambda: shop_routes._process_paid_order(sid))
-    r = c.post(f"/api/admin/activations/{S['shopper']['id']}/approve", json={"order_id": o.json()["id"]}, headers=_hdr("admin"))
-    assert r.status_code in (400, 403, 404, 409)
+    r = c.post(f"/api/admin/activations/{S['shopper']['id']}/approve",
+               json={"assessment_note": "Attempt to approve a customer account."}, headers=_hdr("admin"))
+    assert r.status_code == 404                                       # only HomeGenie applications can be approved
     assert _run(c, lambda: db.users.find_one({"id": S["shopper"]["id"]}))["role"] == "customer"
     shopper_comms = _run(c, lambda: db.commissions.count_documents({"user_id": S["shopper"]["id"]}))
     assert shopper_comms == 0

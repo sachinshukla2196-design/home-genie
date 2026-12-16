@@ -89,11 +89,17 @@ def test_the_scenarios_follow_the_commission_model_and_the_purchase_winner_rule(
     priya, anita, asha, kiran = user("9840000103"), user("9840000102"), user("9810000104"), user("9840000105")
     demo_ids = [p["id"] for p in db.products.find({"sku": {"$regex": "^DEMO-"}}, {"id": 1})]
     demo_orders = list(db.orders.find({"items.product_id": {"$in": demo_ids}}))
-    assert all(o["commission_model"] == "v2" for o in demo_orders)
-    # 5: Priya's own purchase -> 30 % benefit to Priya, nobody else
+    assert all(o["commission_model"] == "v3" for o in demo_orders)
+    # 4: each approved HomeGenie's FIRST qualifying purchase earned the 30 % exactly once (owner decisions 2026-12-15)
+    for hg in (priya, anita, user("9840000101")):
+        q = db.users.find_one({"id": hg["id"]})["hg_qualification"]
+        assert q["kind"] == "first" and q["benefit"] is True and q["value_paise"] >= 250000
+        assert db.commissions.count_documents({"user_id": hg["id"], "type": "HG_PURCHASE_BENEFIT"}) == 1
+        b = db.commissions.find_one({"user_id": hg["id"], "type": "HG_PURCHASE_BENEFIT"})
+        assert b["order_id"] == q["order_id"] and b["amount_paise"] == round(q["value_paise"] * 30 / 100)   # on the value excl. GST
+    # 5: Priya's later own purchase (the demo kettle) -> no second 30 %, and nobody else earns
     own = next(o for o in demo_orders if o["user_id"] == priya["id"])
-    rows = list(db.commissions.find({"order_id": own["id"]}))
-    assert [(r["type"], r["user_id"], r["percent"]) for r in rows] == [("HG_PURCHASE_BENEFIT", priya["id"], 30.0)]
+    assert own["hg_personal_qualifying"] is False and db.commissions.count_documents({"order_id": own["id"]}) == 0
     # 7-9: Asha bought through Priya's link -> 10 % to Priya only; Priya is Asha's winner
     via = next(o for o in demo_orders if o["user_id"] == asha["id"])
     rows = list(db.commissions.find({"order_id": via["id"]}))
@@ -105,10 +111,10 @@ def test_the_scenarios_follow_the_commission_model_and_the_purchase_winner_rule(
     sunita = user("9810000105")
     reg = next(o for o in demo_orders if o["user_id"] == sunita["id"])
     assert db.commissions.count_documents({"order_id": reg["id"]}) == 0
-    # 3/4: Kiran paid a qualifying order (>= Rs 2,500 before GST) and waits for an admin
+    # 3/4: Kiran's application waits for the admin's assessment; her purchase before approval earns nothing and approves nothing
     k = next(o for o in demo_orders if o["user_id"] == kiran["id"])
-    assert k["payment_status"] == "paid" and kiran["status"] != "green"
-    assert db.commissions.count_documents({"order_id": k["id"]}) == 0                 # not active when ordering: no benefit
+    assert k["payment_status"] == "paid" and kiran["status"] != "green" and "hg_qualification" not in kiran
+    assert db.commissions.count_documents({"order_id": k["id"]}) == 0
     # 10-12: one live promotion that HomeGenies may share, and Priya sees it
     cp = db.marketing_campaigns.find_one({"name": "Festive sarees (demo)"})
     now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
@@ -118,7 +124,7 @@ def test_the_scenarios_follow_the_commission_model_and_the_purchase_winner_rule(
     assert db.reward_items.count_documents({}) == 3 and db.business_settings.find_one({})["rewards_redemption_enabled"] is True
     assert db.reward_redemptions.find_one({"user_id": priya["id"]})["status"] == "requested"
     assert db.vendor_promotion_proposals.find_one({})["status"] == "submitted"
-    assert len(report["demo_scenarios"]) == 20
+    assert len(report["demo_scenarios"]) == 21
     # 15-20 (work order 2026-12-11 Part 10), as observed by the seeder and re-checked here
     chk = report["scenario_checks"]
     assert chk["15_finalised"] == ["finalized"] and chk["16_reversed"] == ["reversed"]
@@ -126,6 +132,13 @@ def test_the_scenarios_follow_the_commission_model_and_the_purchase_winner_rule(
     assert chk["18_inactive_hg"] == {"referral_issued": False, "commissions": 0, "winner": 0}
     assert chk["19_duplicate_payment"]["commissions_before"] == chk["19_duplicate_payment"]["commissions_after"] == 1
     assert chk["20_click_and_unpaid"] == {"commissions": 0, "winner": 0}
+    # 21: Lata's qualifying purchase refunded inside the window -> 30 % reversed in full, withdrawals paused (HTTP 403); her paid
+    #     replacement qualifying purchase cleared the pause without a second 30 %
+    assert chk["21_refunded_qualifying_purchase"] == {"benefit": ["reversed"], "suspended": True, "withdrawal_http": 403,
+                                                      "replacement_commissions": 0, "cleared": True, "qualification": "replacement"}
+    lata = user("9840000106")
+    hist = [h["event"] for h in db.hg_suspension_history.find({"user_id": lata["id"]}).sort("at", 1)]
+    assert hist == ["qualified", "suspended", "suspension_cleared"]
     deepa = user("9810000106")
     assert db.referral_winners.find_one({"_id": deepa["id"]})["hg_user_id"] == anita["id"]
     d_orders = sorted(db.orders.find({"user_id": deepa["id"]}), key=lambda o: o["created_at"])

@@ -93,6 +93,9 @@ async def approve(agreement_id: str, admin: dict, request=None) -> dict:
         raise HTTPException(status_code=400, detail=f"Only a draft can be approved (this one is '{a['status']}').")
     if a["created_by"] == admin["id"]:
         raise HTTPException(status_code=403, detail="A different finance admin must approve this agreement.")
+    if admin.get("role") != "super_admin":
+        # Phase 5 (instruction section 11): "Super Admin alone approves vendor commercial agreements"
+        raise HTTPException(status_code=403, detail="Only a Super Admin can approve a vendor commercial agreement.")
     clash = await db.vendor_agreements.find_one({"vendor_id": a["vendor_id"], "status": "approved", "effective_from": a["effective_from"]}, {"_id": 1})
     if clash:
         raise HTTPException(status_code=409, detail="Another approved agreement already starts on this date. Choose a different effective date.")

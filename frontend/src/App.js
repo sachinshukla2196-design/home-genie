@@ -58,6 +58,7 @@ import AdminSettings from "@/pages/admin/AdminSettings";
 import AdminAuditLogs from "@/pages/admin/AdminAuditLogs";
 import AdminTeam from "@/pages/admin/AdminTeam";
 import AdminReconciliation from "@/pages/admin/AdminReconciliation";
+import AdminFinanceDashboard from "@/pages/admin/AdminFinanceDashboard";
 import Legal from "@/pages/Legal";
 import Withdrawals from "@/pages/Withdrawals";
 import Kyc from "@/pages/Kyc";
@@ -208,6 +209,7 @@ function AppRoutes() {
                   <Route path="settings" element={<AdminSettings />} />
                   <Route path="audit" element={<AdminAuditLogs />} />
                   <Route path="team" element={<RoleGate set="superAdmin" what="The admin team"><AdminTeam /></RoleGate>} />
+                  <Route path="finance/dashboard" element={<AdminFinanceDashboard />} />   {/* Phase 5: finance only (page + server) */}
                   <Route path="finance/reconciliation" element={<AdminReconciliation />} />   {/* the page gates itself to the finance roles */}
                 </Route>
 

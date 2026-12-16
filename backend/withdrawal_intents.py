@@ -224,6 +224,12 @@ async def withdrawal_audit(limit_report: int = 200) -> dict:
             op = f"withdrawal_{'paid' if st == 'paid' else 'rejected'}:{wr['id']}"
             if op not in ops or not await db.wallet_transactions.find_one({"op_key": op}, {"_id": 1}):
                 problem = f"{st}_op_or_ledger_missing"
+            elif st == "paid" and f"withdrawal_failed:{wr['id']}" in ops:
+                problem = "payout_failed_but_request_paid"          # Phase 5: the restore happened, the request was not finished
+        elif st == "payout_failed":
+            for op in (f"withdrawal_paid:{wr['id']}", f"withdrawal_failed:{wr['id']}"):
+                if op not in ops or not await db.wallet_transactions.find_one({"op_key": op}, {"_id": 1}):
+                    problem = "payout_failed_op_or_ledger_missing"
         if problem and len(out["issues"]) < limit_report:
             out["issues"].append({"withdrawal_id": wr["id"], "status": st, "issue": problem})
     return out

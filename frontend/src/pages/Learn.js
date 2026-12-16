@@ -9,7 +9,7 @@ import { API } from "@/lib/api";
 
 /**
  * Learn: 13 plain-language tutorials (founder work order 2026-12-10, Part 10). Every statement describes what the app DOES today:
- *   activation = backend/activation_rules.py · 30% / 10% = backend/commission.py model v2 (rates read live from /settings/public)
+ *   programme = backend/hg_programme.py (approval, qualifying purchase) · 30% / 10% = backend/commission.py model v3 (rates live)
  *   purchase-winner rule and 15-day link window = backend/homegenie_sharing.py · badges = backend/badges.py (thresholds read live)
  *   rewards = backend/rewards.py (catalogue from the server; requests only when an admin has opened them)
  * There is no team, downline or recruitment topic. No video is linked: none has been made, so nothing is shown as playable.
@@ -23,39 +23,39 @@ export function learnTopics(lang, x) {
   return [
     T("welcome", "1. Welcome to HOME GENIES", "1. होम जीनीज़ में स्वागत है", [
       "HOME GENIES is a marketplace for sarees, fashion, beauty and household products. Anyone can create an account and shop.",
-      "A HomeGenie is a shopper who has qualified with one purchase and our team's approval. HomeGenies get a benefit on their own purchases and can share product links with people they know.",
+      "A HomeGenie is someone whose application our team has assessed and approved, and who has then made a qualifying purchase. HomeGenies get a one-time benefit on that purchase and can share product links with people they know.",
       "HOME GENIES is not a team or recruitment scheme: inviting people never earns anything.",
     ], [
       "होम जीनीज़ साड़ी, फ़ैशन, ब्यूटी और घरेलू उत्पादों का बाज़ार है। कोई भी खाता बनाकर खरीदारी कर सकता है।",
-      "होम जीनी वह ग्राहक है जो एक खरीदारी और हमारी टीम की स्वीकृति से योग्य हुई है। होम जीनी को अपनी खरीदारी पर लाभ मिलता है और वह परिचितों के साथ उत्पाद लिंक शेयर कर सकती है।",
+      "होम जीनी वह है जिसके आवेदन का हमारी टीम ने आकलन कर उसे स्वीकृत किया है और जिसने फिर एक योग्य खरीद की है। होम जीनी को उस खरीद पर एक बार लाभ मिलता है और वह परिचितों के साथ उत्पाद लिंक शेयर कर सकती है।",
       "होम जीनीज़ कोई टीम या भर्ती योजना नहीं है: किसी को आमंत्रित करने से कभी कुछ नहीं मिलता।",
     ]),
     T("user-vs-hg", "2. Regular shopper or HomeGenie?", "2. सामान्य ग्राहक या होम जीनी?", [
       "A regular shopper browses, buys at the shown price and gets the offers available to customers, including when arriving through a HomeGenie's link.",
-      `An active HomeGenie also gets a ${direct}% direct-purchase benefit on their own eligible purchases, a ${referral}% referral commission on purchases through their product links, points, milestones and the rewards catalogue.`,
+      `A HomeGenie also gets a one-time ${direct}% personal purchase benefit on their qualifying purchase, a ${referral}% commission on purchases through their product links, points, milestones and the rewards catalogue.`,
       "Creating an account alone does not make anyone a HomeGenie.",
     ], [
       "सामान्य ग्राहक उत्पाद देखता है, दिखाई गई कीमत पर खरीदता है और ग्राहकों के लिए उपलब्ध ऑफ़र पाता है, होम जीनी के लिंक से आने पर भी।",
-      `सक्रिय होम जीनी को इसके अलावा अपनी योग्य खरीदारी पर ${direct}% प्रत्यक्ष-खरीद लाभ, अपने उत्पाद लिंक से हुई खरीदारी पर ${referral}% रेफ़रल कमीशन, पॉइंट्स, उपलब्धियाँ और रिवॉर्ड सूची मिलती है।`,
+      `होम जीनी को इसके अलावा अपनी योग्य खरीद पर एक बार ${direct}% व्यक्तिगत खरीद लाभ, अपने उत्पाद लिंक से हुई खरीदारी पर ${referral}% कमीशन, पॉइंट्स, उपलब्धियाँ और रिवॉर्ड सूची मिलती है।`,
       "केवल खाता बनाने से कोई होम जीनी नहीं बनता।",
     ]),
-    T("activation", `3. How to qualify with the ${R}2,500 purchase`, `3. ${R}2,500 की खरीदारी से योग्य कैसे बनें`, [
-      `Place one order of ${R}2,500 or more before GST. GST and the cash-on-delivery fee do not count, and several smaller orders are not added together.`,
-      "The order must be paid (or its cash on delivery fully collected) and not cancelled or refunded. Our team then reviews it and activates your account; it is not automatic.",
-      "Your cart shows how much your order is worth before GST and how much more is needed.",
+    T("activation", `3. Approval and your ${R}2,500 qualifying purchase`, `3. स्वीकृति और आपकी ${R}2,500 की योग्य खरीद`, [
+      "Apply as a HomeGenie. Our team assesses your application and approves it; no purchase is needed to be approved, and nothing is automatic.",
+      `After approval, your first personal purchase of ${R}2,500 or more in product value excluding GST (at our selling price, not the MRP) is your qualifying purchase. GST and delivery do not count, and several smaller orders are not added together. A purchase through another HomeGenie's link does not count.`,
+      "When it is paid, product sharing opens. If it is refunded within the return window, withdrawals pause until a new qualifying purchase is paid; your links keep working meanwhile. Your cart shows the order's value excluding GST and how much more is needed.",
     ], [
-      `${R}2,500 या उससे अधिक (जीएसटी से पहले) का एक ऑर्डर करें। जीएसटी और कैश ऑन डिलीवरी शुल्क नहीं गिने जाते, और कई छोटे ऑर्डर जोड़े नहीं जाते।`,
-      "ऑर्डर का भुगतान होना चाहिए (या कैश ऑन डिलीवरी पूरी वसूल होनी चाहिए) और वह रद्द या रिफ़ंड नहीं होना चाहिए। फिर हमारी टीम उसकी समीक्षा कर आपका खाता सक्रिय करती है; यह अपने-आप नहीं होता।",
-      "कार्ट में दिखता है कि आपका ऑर्डर जीएसटी से पहले कितने का है और कितना और चाहिए।",
+      "होम जीनी के रूप में आवेदन करें। हमारी टीम आपके आवेदन का आकलन कर उसे स्वीकृत करती है; स्वीकृति के लिए कोई खरीद ज़रूरी नहीं, और कुछ भी अपने-आप नहीं होता।",
+      `स्वीकृति के बाद, जीएसटी के बिना (हमारी बिक्री कीमत पर, एमआरपी पर नहीं) ${R}2,500 या उससे अधिक के उत्पाद मूल्य की आपकी पहली व्यक्तिगत खरीद आपकी योग्य खरीद है। जीएसटी और डिलीवरी नहीं गिने जाते, और कई छोटे ऑर्डर जोड़े नहीं जाते। किसी दूसरी होम जीनी के लिंक से की गई खरीद नहीं गिनी जाती।`,
+      "भुगतान होने पर उत्पाद शेयरिंग खुल जाती है। यदि वह वापसी अवधि में रिफ़ंड होती है, तो नई योग्य खरीद का भुगतान होने तक निकासी रुकी रहती है; तब तक आपके लिंक काम करते रहते हैं। कार्ट में ऑर्डर का जीएसटी के बिना मूल्य और कितना और चाहिए, दिखता है।",
     ]),
-    T("benefit", `4. Your ${direct}% direct-purchase benefit`, `4. आपका ${direct}% प्रत्यक्ष-खरीद लाभ`, [
-      `When you buy for yourself as an active HomeGenie, ${direct}% of the price before GST is credited to you as pending HomeGenie Points. You do not need to resell anything.`,
-      "The points become available after delivery and the return window. If the order is refunded or cancelled, they are taken back.",
-      "Orders placed before your role was active do not count. The benefit is yours alone; nobody who invited you receives anything from it.",
+    T("benefit", `4. Your one-time ${direct}% personal purchase benefit`, `4. आपका एक बार का ${direct}% व्यक्तिगत खरीद लाभ`, [
+      `Your qualifying purchase earns ${direct}% of its product value excluding GST, credited as pending HomeGenie Points. Example: ${R}2,000 + ${R}100 GST gives ${R}600. You do not need to resell anything.`,
+      "The points become available after delivery and the return window. If that purchase is refunded within the window, the benefit is not credited.",
+      `It is paid once, on the first qualifying purchase only: later purchases of your own do not earn it again, and a purchase never earns both the ${direct}% and the ${referral}% commission. Nobody who invited you receives anything from it.`,
     ], [
-      `सक्रिय होम जीनी के रूप में अपने लिए खरीदने पर जीएसटी से पहले की कीमत का ${direct}% आपको लंबित होम जीनी पॉइंट्स के रूप में मिलता है। कुछ भी दोबारा बेचने की ज़रूरत नहीं।`,
-      "डिलीवरी और वापसी अवधि के बाद पॉइंट्स उपलब्ध हो जाते हैं। ऑर्डर रिफ़ंड या रद्द होने पर वे वापस ले लिए जाते हैं।",
-      "भूमिका सक्रिय होने से पहले के ऑर्डर नहीं गिने जाते। यह लाभ केवल आपका है; आपको आमंत्रित करने वाले को इससे कुछ नहीं मिलता।",
+      `आपकी योग्य खरीद पर जीएसटी के बिना उत्पाद मूल्य का ${direct}% लंबित होम जीनी पॉइंट्स के रूप में मिलता है। उदाहरण: ${R}2,000 + ${R}100 जीएसटी पर ${R}600। कुछ भी दोबारा बेचने की ज़रूरत नहीं।`,
+      "डिलीवरी और वापसी अवधि के बाद पॉइंट्स उपलब्ध हो जाते हैं। यदि वह खरीद अवधि के भीतर रिफ़ंड होती है, तो लाभ नहीं दिया जाता।",
+      `यह केवल पहली योग्य खरीद पर एक बार मिलता है: आपकी बाद की अपनी खरीद पर यह दोबारा नहीं मिलता, और किसी एक खरीद पर ${direct}% और ${referral}% कमीशन दोनों नहीं मिलते। आपको आमंत्रित करने वाले को इससे कुछ नहीं मिलता।`,
     ]),
     T("start", "5. How to browse and shop", "5. उत्पाद कैसे देखें और खरीदें", [
       "Open Shop, choose a category (Sarees, Fashion, Beauty, Household), open a product, choose a size or colour if offered, and add it to your cart.",
@@ -93,10 +93,10 @@ export function learnTopics(lang, x) {
     ]),
     T("tracking", "9. Tracking orders and earnings", "9. ऑर्डर और कमाई ट्रैक करना", [
       "Orders shows every order you placed and its delivery status. On your home page, Share & Earn shows link visits, purchases through your links and the commission on them.",
-      "The Earnings tab in Share products shows your direct-purchase benefit and your referral commission separately, as pending, released and reversed.",
+      "The Earnings tab in Share products shows your personal purchase benefit and your link commission separately, as pending, released and reversed.",
     ], [
       "'ऑर्डर' में आपके हर ऑर्डर और उसकी डिलीवरी स्थिति दिखती है। होम पेज पर 'शेयर करें और कमाएँ' में लिंक विज़िट, आपके लिंक से खरीदारी और उन पर कमीशन दिखता है।",
-      "'उत्पाद शेयर करें' के 'कमाई' टैब में आपका प्रत्यक्ष-खरीद लाभ और रेफ़रल कमीशन अलग-अलग, लंबित, जारी और वापस लिए गए के रूप में दिखते हैं।",
+      "'उत्पाद शेयर करें' के 'कमाई' टैब में आपका व्यक्तिगत खरीद लाभ और लिंक कमीशन अलग-अलग, लंबित, जारी और वापस लिए गए के रूप में दिखते हैं।",
     ]),
     T("points", "10. How points work", "10. पॉइंट्स कैसे काम करते हैं", [
       "Your benefit and commission are credited as HomeGenie Points. My points on your home page shows available, pending, released, reversed, used-for-rewards and withdrawn points, with the full history.",

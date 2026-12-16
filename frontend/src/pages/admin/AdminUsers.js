@@ -12,6 +12,7 @@ import { useI18n } from "@/context/I18nContext";
 import { useAuth } from "@/context/AuthContext";
 import { API, apiError } from "@/lib/api";
 import { UserActionsMenu } from "@/components/UserActionsMenu";
+import { ComplianceDialog } from "@/components/ComplianceDialog";
 
 export default function AdminUsers() {
   const { t } = useI18n();
@@ -26,7 +27,7 @@ export default function AdminUsers() {
   const [editUser, setEditUser] = useState(null);
   const [editForm, setEditForm] = useState({});
   const [creditUser, setCreditUser] = useState(null);
-  const [creditForm, setCreditForm] = useState({ amount: "", reason: "" });
+  const [creditForm, setCreditForm] = useState({ amount: "", reason: "", evidence: "" });
   const { user: me } = useAuth();
   const nav = useNavigate();
   const canReset = ["super_admin", "admin"].includes(me?.role);       // decision 10; the server enforces it
@@ -90,16 +91,17 @@ export default function AdminUsers() {
 
   // one request_id per opened dialog: a retry or double click re-sends the same key, so the server credits once
   const [creditKey, setCreditKey] = useState("");
-  const openCredit = (u) => { setCreditForm({ amount: "", reason: "" }); setCreditKey(`cr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`); setCreditUser(u); };
+  const openCredit = (u) => { setCreditForm({ amount: "", reason: "", evidence: "" }); setCreditKey(`cr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`); setCreditUser(u); };
   const submitCredit = async () => {
     const amt = Number(creditForm.amount);
     if (!creditForm.amount.trim() || !Number.isFinite(amt) || amt <= 0 || !/^\d+(\.\d{1,2})?$/.test(creditForm.amount.trim())) { toast.error("Enter a valid amount greater than 0 (at most 2 decimal places)"); return; }
     if (creditForm.reason.trim().length < 5) { toast.error("A reason of at least 5 characters is required"); return; }
+    if (creditForm.evidence.trim().length < 3) { toast.error("Add the supporting evidence (document, ticket or order reference)"); return; }
     if (busyId === creditUser.id) return;
     setBusyId(creditUser.id);
     try {
-      const { data } = await API.post("/admin/wallet/credit", { distributor_id: creditUser.distributor_id, amount: amt, reason: creditForm.reason.trim(), request_id: creditKey });
-      toast.success(data.message || "Credit requested. A different finance admin must approve it.");      // L12: no balance yet
+      const { data } = await API.post("/admin/wallet/credit", { distributor_id: creditUser.distributor_id, amount: amt, reason: creditForm.reason.trim(), evidence: creditForm.evidence.trim(), request_id: creditKey });
+      toast.success(data.message || "Credit requested. A Super Admin must approve it.");      // L12: no balance yet
       setCreditUser(null);
     } catch (e) { toast.error(apiError(e)); } finally { setBusyId(null); }
   };
@@ -131,9 +133,11 @@ export default function AdminUsers() {
   };
 
   // V6-06: one Actions menu per row; each entry runs the same function the separate buttons ran (same confirmations, dialogs,
-  // validation and request keys). The approve entry opens the existing activation review (qualifying-order evidence).
+  // validation and request keys). The approve entry opens the HomeGenie applications screen (assessment note required).
+  const [compliance, setCompliance] = useState(null);   // { user, mode: "suspend" | "reactivate" }
   const rowHandlers = { approve: () => nav("/admin/activations"), edit: openEdit, resetPassword: resetPw, credit: openCredit,
-    block: toggleBlock, unblock: toggleBlock, delete: deleteUser };
+    block: toggleBlock, unblock: toggleBlock, delete: deleteUser,
+    suspend: (u) => setCompliance({ user: u, mode: "suspend" }), reactivate: (u) => setCompliance({ user: u, mode: "reactivate" }) };
 
   const filtered = useMemo(
     () => (users || []).filter((u) => !filter || u.full_name?.toLowerCase().includes(filter.toLowerCase()) || u.distributor_id?.toLowerCase().includes(filter.toLowerCase()) || u.email?.toLowerCase().includes(filter.toLowerCase())),
@@ -266,7 +270,7 @@ export default function AdminUsers() {
                   <div className="mt-1 flex flex-wrap items-center gap-1.5 sm:hidden"><StatusBadge status={u.status} size="sm" />{u.blocked && <span className="rounded-full bg-danger/10 px-2.5 py-0.5 text-[11px] font-semibold text-danger ring-1 ring-danger/25">Blocked</span>}</div>
                 </td>
                 <td className="hidden max-w-[220px] truncate px-4 py-3 text-muted2 lg:table-cell">{u.email}</td>
-                <td className="hidden px-4 py-3 sm:table-cell"><div className="flex flex-wrap items-center gap-1.5"><StatusBadge status={u.status} size="sm" />{u.blocked && <span className="rounded-full bg-danger/10 px-2.5 py-0.5 text-[11px] font-semibold text-danger ring-1 ring-danger/25" data-testid={`blocked-badge-${u.distributor_id}`}>Blocked</span>}</div></td>
+                <td className="hidden px-4 py-3 sm:table-cell"><div className="flex flex-wrap items-center gap-1.5"><StatusBadge status={u.status} size="sm" />{u.blocked && <span className="rounded-full bg-danger/10 px-2.5 py-0.5 text-[11px] font-semibold text-danger ring-1 ring-danger/25" data-testid={`blocked-badge-${u.distributor_id}`}>Blocked</span>}{u.hg_suspensions?.compliance && <span className="rounded-full bg-danger/10 px-2.5 py-0.5 text-[11px] font-semibold text-danger ring-1 ring-danger/25" data-testid={`suspended-badge-${u.distributor_id}`}>Compliance hold</span>}{u.hg_suspensions?.purchase && <span className="rounded-full bg-hg-gold/15 px-2.5 py-0.5 text-[11px] font-semibold text-hg-gold ring-1 ring-hg-gold/30">Purchase hold</span>}</div></td>
                 <td className="hidden whitespace-nowrap px-4 py-3 font-mono text-xs text-muted2 xl:table-cell">{u.sponsor_id || "—"}</td>
                 <td className="hidden px-4 py-3 lg:table-cell">{u.kyc_status ? <span className="whitespace-nowrap rounded-full bg-hg-violet/10 px-2.5 py-0.5 text-xs font-medium capitalize text-muted2 ring-1 ring-brand-50">{(u.kyc_status || "").replace("_", " ")}</span> : <span className="text-muted2">—</span>}</td>
                 <td className="hidden whitespace-nowrap px-4 py-3 tabular-nums text-muted2 md:table-cell">{(u.created_at || "").slice(0, 10)}</td>
@@ -279,6 +283,11 @@ export default function AdminUsers() {
         </table>
         </div>
       </div>
+
+      {compliance && (
+        <ComplianceDialog user={compliance.user} mode={compliance.mode} onClose={() => setCompliance(null)}
+          onDone={() => { setCompliance(null); API.get("/admin/users").then(({ data }) => setUsers(data)).catch(() => {}); }} />
+      )}
 
       {editUser && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" data-testid="edit-user-modal">
@@ -342,9 +351,13 @@ export default function AdminUsers() {
             <label className="mt-5 block text-sm text-ink">Amount (₹)
               <Input type="number" min="1" value={creditForm.amount} onChange={(e) => setCreditForm((f) => ({ ...f, amount: e.target.value }))} className="mt-1.5" data-testid="credit-amount" />
             </label>
-            <label className="mt-4 block text-sm text-ink">Reason (optional)
+            <label className="mt-4 block text-sm text-ink">Reason (required)
               <Input value={creditForm.reason} onChange={(e) => setCreditForm((f) => ({ ...f, reason: e.target.value }))} placeholder="Why is this credit being made? (required)" className="mt-1.5" data-testid="credit-reason" />
             </label>
+            <label className="mt-4 block text-sm text-ink">Supporting evidence (required)
+              <Input value={creditForm.evidence} onChange={(e) => setCreditForm((f) => ({ ...f, evidence: e.target.value }))} placeholder="Document, ticket or order reference" maxLength={500} className="mt-1.5" data-testid="credit-evidence" />
+            </label>
+            <p className="mt-2 text-xs text-muted2">Nothing moves until a Super Admin approves the request.</p>
             <div className="mt-6 flex flex-wrap justify-end gap-2">
               <Button variant="outline" onClick={() => setCreditUser(null)} className="h-11 rounded-full border-brand-50 bg-transparent px-5" data-testid="credit-cancel">Cancel</Button>
               <Button onClick={submitCredit} disabled={busyId === creditUser.id} className="hg-btn h-11 rounded-full px-6" data-testid="credit-submit">{busyId === creditUser.id ? "Crediting…" : "Credit"}</Button>

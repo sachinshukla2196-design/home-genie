@@ -6,6 +6,11 @@
 #   bash backend/scripts/run_local_demo.sh backend    start the API on http://127.0.0.1:8001   (terminal 1, Ctrl+C to stop)
 #   bash backend/scripts/run_local_demo.sh frontend   start the website on http://localhost:3000 (terminal 2, Ctrl+C to stop)
 #   bash backend/scripts/run_local_demo.sh cleanup [--apply]   list (dry run) / remove every record of the demo batch
+#   bash backend/scripts/run_local_demo.sh status     check that the API answering on :8001 is the demo API and shows the catalogue
+#
+# Empty shop? The website (frontend/.env.development.local) calls the API on localhost:8001. If ANOTHER backend holds that port
+# (e.g. the older `hg-backend` Docker container, which reads the database `homegenies_local`), the shop shows that database, not the
+# demo catalogue. `status` detects this; `backend` refuses to start while the port is taken.
 #
 # SAFETY: the database is fixed to mongodb://127.0.0.1:27018 / hg_local_demo_test (the seeder refuses anything else). Every payment,
 # SMS, e-mail and storage key is set EMPTY here, so a backend/.env can never make the demo talk to a real provider: payments are the
@@ -31,6 +36,10 @@ for k in STRIPE_API_KEY STRIPE_WEBHOOK_SECRET RAZORPAY_KEY_ID RAZORPAY_KEY_SECRE
          ADMIN_PASSWORD_HASH ADMIN_USERNAME WEBHOOK_CRON_SECRET; do
   export "$k="                                   # set but empty: load_dotenv never overrides a variable that exists
 done
+
+port_free() {                                    # 0 when nothing listens on 127.0.0.1:$1
+  "$PY" -c "import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(0 if s.connect_ex(('127.0.0.1', int(sys.argv[1]))) else 1)" "$1"
+}
 
 need_mongo() {
   "$PY" - <<'EOF' || { echo "The test MongoDB is not reachable on 127.0.0.1:27018. Start it: docker start hg-test-mongo"; exit 1; }
@@ -70,12 +79,38 @@ EOF
     ;;
   backend)
     need_mongo
+    port_free "$API_PORT" || { echo "Port $API_PORT is already in use, so the website would talk to that program instead of the demo API."
+      echo "Stop it first (for the old Docker backend: docker stop hg-backend), then run this again."; exit 1; }
     cd "$BACKEND" && exec "$PY" -m uvicorn server:app --host 127.0.0.1 --port "$API_PORT" ;;
   frontend)
+    port_free "$WEB_PORT" || { echo "Port $WEB_PORT is already in use. Stop the program using it, then run this again."; exit 1; }
     cd "$FRONTEND" && BROWSER=none PORT="$WEB_PORT" exec npm start ;;
   cleanup)
     need_mongo
     cd "$BACKEND" && DEMO_REPORT=/dev/null "$PY" scripts/demo_environment.py cleanup "${2:-}" ;;
+  status)
+    need_mongo
+    API_PORT="$API_PORT" "$PY" - <<'EOF'
+import json, os, sys, urllib.request
+from pymongo import MongoClient
+port = os.environ["API_PORT"]
+db = MongoClient("mongodb://127.0.0.1:27018")["hg_local_demo_test"]
+expected = db.products.count_documents({"is_active": True, "approval_status": {"$in": [None, "approved"]}, "archived": {"$ne": True}})
+demo = db.products.count_documents({"sku": {"$regex": "^DEMO-"}})
+print(f"demo database     : {demo} demo catalogue products, {expected} products on sale")
+try:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/catalog/tree", timeout=10) as r:
+        tree = json.load(r)
+except Exception as e:                                       # noqa: BLE001 - report any failure plainly
+    sys.exit(f"API on :{port}      : NOT answering ({e.__class__.__name__}). Start it: bash backend/scripts/run_local_demo.sh backend")
+print(f"API on :{port}      : answers; shop shows {tree.get('total')} products on sale")
+for c in tree.get("categories", []):
+    print(f"  {c['category']:28s}: {c['count']}")
+if tree.get("total") != expected:
+    sys.exit("MISMATCH: the API on this port is NOT reading the demo database (another backend, e.g. the hg-backend container?).")
+print("OK: the website on this machine will show the demo catalogue.")
+EOF
+    ;;
   *)
-    sed -n "2,9p" "$HERE/run_local_demo.sh"; exit 1 ;;
+    sed -n "2,14p" "$HERE/run_local_demo.sh"; exit 1 ;;
 esac

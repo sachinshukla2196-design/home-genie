@@ -118,10 +118,14 @@ async def admin_users(status: Optional[str] = None, admin: dict = Depends(requir
         q["status"] = status
     # V6 review M1: the list never shows photos; leaving them out keeps the response small (a profile photo may be a data URL)
     users = await db.users.find(q, {"_id": 0, "password_hash": 0, "env_credential_marker": 0, "photo": 0}).sort("created_at", -1).to_list(1000)
+    from activation_routes import APPROVER_ROLES
     for u in users:
         if u.get("aadhaar_number"):
             u["aadhaar_masked"] = mask_aadhaar(u["aadhaar_number"])
             u.pop("aadhaar_number", None)
+        comp = (u.get("hg_suspensions") or {}).get("compliance")
+        if isinstance(comp, dict) and admin.get("role") not in APPROVER_ROLES:   # need-to-know: the reason and evidence stay with admins
+            u["hg_suspensions"] = {**u["hg_suspensions"], "compliance": {"since": comp.get("since")}}
     return users
 
 
@@ -820,7 +824,8 @@ async def review_kyc(user_id: str, body: KycReview, request: Request, admin: dic
 
 # ---------------- Withdrawals review ----------------
 @router.get("/withdrawals")
-async def admin_withdrawals(status: Optional[str] = None, admin: dict = Depends(require_admin)):
+async def admin_withdrawals(status: Optional[str] = None, admin: dict = Depends(require_money_admin)):
+    # Phase 5 need-to-know (instruction section 12): HomeGenie payouts are finance data
     q = {}
     if status:
         q["status"] = status
@@ -835,8 +840,8 @@ async def admin_withdrawals(status: Optional[str] = None, admin: dict = Depends(
 
 
 class WithdrawalReview(BaseModel):
-    action: str  # approve / reject / mark_paid
-    note: Optional[str] = ""
+    action: str  # approve / reject / mark_paid / mark_failed
+    note: Optional[str] = ""                 # mandatory (10+ characters) for reject and mark_failed: shown to the HomeGenie
     payout_reference: Optional[str] = None   # required for mark_paid: the bank / UTR / processor reference the finance user supplies
 
 
@@ -848,6 +853,56 @@ PAYOUT_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._/#:\-]{2,63}$")
 
 def _finalised():
     return HTTPException(status_code=400, detail="This withdrawal has already been finalised.")
+
+
+async def _mark_payout_failed(wr: dict, reason: str, admin: dict, request: Request, sym: str) -> dict:
+    """Phase 5 (instruction section 9): a payout marked paid came back from the bank (failed / returned transfer). The withdrawn
+    amount returns to the HomeGenie's AVAILABLE balance exactly once: one conditional wallet update keyed by `withdrawal_failed:<id>`
+    (only when the pay operation is recorded and the failure is not), then one ledger row (WITHDRAWAL / FAILED) with the same key,
+    then the request moves paid -> payout_failed. A retry finishes whatever is missing and never restores twice. The payout reference
+    stays recorded against this withdrawal; the reason is shown to the HomeGenie."""
+    wd_id = wr["id"]
+    if wr.get("status") == "payout_failed":
+        return {"ok": True, "status": "payout_failed", "already": True}
+    if wr.get("status") != "paid":
+        raise HTTPException(status_code=409, detail="Only a withdrawal marked paid can be marked as a failed payout. Reject a "
+                                                    "request that was not paid.")
+    wd_p = paise_of(wr, "amount_paise", "amount")
+    pay_op, fail_op, now = f"withdrawal_paid:{wd_id}", f"withdrawal_failed:{wd_id}", now_iso()
+    from money_guard import ensure as _money_guard
+    await _money_guard("wallet")
+    moved = await db.wallets.update_one(
+        {"user_id": wr["user_id"], "applied_ops": {"$all": [pay_op], "$nin": [fail_op]}, "total_withdrawn_paise": {"$gte": wd_p}},
+        {"$inc": {"total_withdrawn_paise": -wd_p, "total_withdrawn": paise_to_float(-wd_p),
+                  "available_balance_paise": wd_p, "available_balance": paise_to_float(wd_p)},
+         "$push": {"applied_ops": fail_op}, "$set": {"updated_at": now}})
+    if moved.modified_count != 1:
+        ops = (await db.wallets.find_one({"user_id": wr["user_id"]}, {"_id": 0, "applied_ops": 1}) or {}).get("applied_ops") or []
+        if fail_op not in ops:                              # not a retry: the paid state is not on the wallet
+            raise HTTPException(status_code=409, detail="The wallet does not show this payout as paid; finance must review it.")
+    from financial_ops import ensure_ledger
+    await ensure_ledger({"id": new_id(), "user_id": wr["user_id"], "type": "WITHDRAWAL", "status": "FAILED", "direction": "credit",
+                         "amount": paise_to_float(wd_p), "amount_paise": wd_p, "reference": wd_id, "op_key": fail_op,
+                         "created_by": admin["id"], "created_at": now,
+                         "description": "Withdrawal payout failed - amount returned to available balance"})
+    claimed = await db.withdrawal_requests.update_one(
+        {"id": wd_id, "status": "paid"},
+        {"$set": {"status": "payout_failed", "failure_reason": reason, "admin_note": reason, "failed_by": admin["id"],
+                  "failed_at": now, "updated_at": now}})
+    if claimed.modified_count != 1:
+        current = await db.withdrawal_requests.find_one({"id": wd_id}, {"_id": 0, "status": 1}) or {}
+        if current.get("status") == "payout_failed":
+            return {"ok": True, "status": "payout_failed", "already": True}
+        raise _finalised()
+    amt = f"{sym}{paise_to_float(wd_p):,.2f}"
+    await create_notification(wr["user_id"], "withdrawal", "Withdrawal payout failed",
+                              f"The bank payout of your withdrawal of {amt} did not go through. The amount is back in your available "
+                              f"balance. Reason: {reason}",
+                              "निकासी भुगतान विफल", f"आपकी {amt} की निकासी का बैंक भुगतान नहीं हो सका। राशि आपके उपलब्ध बैलेंस में "
+                              f"लौट आई है। कारण: {reason}")
+    await log_audit(admin, "withdrawal_payout_failed", "withdrawal", wd_id, old_value={"status": "paid"},
+                    new_value={"status": "payout_failed", "reason": reason, "paid_by": wr.get("paid_by")}, request=request)
+    return {"ok": True, "status": "payout_failed"}
 
 
 @router.put("/withdrawals/{wd_id}")
@@ -863,12 +918,17 @@ async def review_withdrawal(wd_id: str, body: WithdrawalReview, request: Request
     wr = await db.withdrawal_requests.find_one({"id": wd_id}, {"_id": 0})
     if not wr:
         raise HTTPException(status_code=404, detail="Withdrawal not found.")
-    if body.action not in ("approve", "mark_paid", "reject"):
+    if body.action not in ("approve", "mark_paid", "reject", "mark_failed"):
         raise HTTPException(status_code=400, detail="Invalid action.")
     settings = await get_settings()
     sym = settings.get("currency_symbol", "₹")
     now = now_iso()
     note = (body.note or "").strip()[:300]
+    if body.action in ("reject", "mark_failed") and len(note) < 10:
+        # Phase 5 (instruction section 9): the rejection reason is mandatory and visible to the HomeGenie; so is a failure reason
+        raise HTTPException(status_code=422, detail="Write the reason (at least 10 characters). The HomeGenie will see it.")
+    if body.action == "mark_failed":
+        return await _mark_payout_failed(wr, note, admin, request, sym)
 
     if body.action in ("approve", "mark_paid"):
         # Batch 12 (audit C-13): the KYC rule that admitted the request is re-checked when it is approved and when it is paid.
@@ -878,6 +938,13 @@ async def review_withdrawal(wd_id: str, body: WithdrawalReview, request: Request
             if not kyc or kyc.get("status") != "verified":
                 raise HTTPException(status_code=409, detail="The member's identity and bank details are not verified now (they changed "
                                                             "after the request). Verify KYC again before approving or paying.")
+        # Phase 5: a request made before a suspension must not be approved or paid while it lasts (reject it, or wait for clearance)
+        from hg_programme import money_out_block
+        member = await db.users.find_one({"id": wr["user_id"]}, {"_id": 0, "hg_suspensions": 1})
+        if money_out_block(member):
+            raise HTTPException(status_code=409, detail="This HomeGenie is suspended (purchase-related or compliance), so this "
+                                                        "withdrawal cannot be approved or paid now. Reject it with a reason, or wait "
+                                                        "until the suspension is cleared.")
 
     if body.action == "approve":
         if wr.get("status") == "approved" and wr.get("approved_by"):
@@ -966,6 +1033,8 @@ async def review_withdrawal(wd_id: str, body: WithdrawalReview, request: Request
                          "reference": wd_id, "op_key": my_op, "created_by": admin["id"], "created_at": now,
                          "description": f"Withdrawal paid (ref {ref})" if target == "paid" else "Withdrawal rejected - amount returned"})
     sets = {"status": target, "admin_note": note, "updated_at": now}
+    if target == "rejected":
+        sets["rejection_reason"] = note
     if target == "paid":
         stored_ref = (await db.withdrawal_payout_refs.find_one({"withdrawal_id": wd_id}) or {}).get("_id") or ref
         sets.update({"paid_by": admin["id"], "paid_at": now, "payout_reference": stored_ref})
@@ -979,10 +1048,17 @@ async def review_withdrawal(wd_id: str, body: WithdrawalReview, request: Request
         if (current or {}).get("status") == target:
             return {"ok": True, "status": target, "already": True}          # a retry of a finished pay / reject
         raise _finalised()
-    await create_notification(wr["user_id"], "withdrawal", f"Withdrawal {target}",
-                              f"Your withdrawal of {sym}{int(wr['amount'])} is now {target}.",
-                              f"निकासी {target}",
-                              f"आपकी {sym}{int(wr['amount'])} की निकासी अब {target} है।")
+    if target == "rejected":
+        await create_notification(wr["user_id"], "withdrawal", "Withdrawal rejected",
+                                  f"Your withdrawal of {sym}{paise_to_float(wd_p):,.2f} was rejected and the amount is back in your "
+                                  f"available balance. Reason: {note}",
+                                  "निकासी अस्वीकृत", f"आपकी {sym}{paise_to_float(wd_p):,.2f} की निकासी अस्वीकृत हुई और राशि आपके "
+                                  f"उपलब्ध बैलेंस में लौट आई है। कारण: {note}")
+    else:
+        await create_notification(wr["user_id"], "withdrawal", "Withdrawal paid",
+                                  f"Your withdrawal of {sym}{paise_to_float(wd_p):,.2f} has been paid (reference {sets.get('payout_reference')}).",
+                                  "निकासी का भुगतान", f"आपकी {sym}{paise_to_float(wd_p):,.2f} की निकासी का भुगतान हो गया "
+                                  f"(संदर्भ {sets.get('payout_reference')})।")
     await log_audit(admin, f"withdrawal_{target}", "withdrawal", wd_id, old_value={"status": wr["status"]},
                     new_value={"status": target, **({"payout_reference": sets.get("payout_reference"), "approved_by": wr.get("approved_by")}
                                                      if target == "paid" else {})}, request=request)
@@ -1052,8 +1128,10 @@ async def admin_update_settings(body: SettingsBody, request: Request, admin: dic
     changed_money = [k for k in MONEY_POLICY_SETTINGS if k in upd and upd[k] != old.get(k)]
     if "return_window_days" in upd and "return_window_days" not in changed_money:
         upd.pop("return_window_days")      # D-05: an unchanged window is never rewritten (it could undo a concurrent change; review #7)
-    if changed_money and admin.get("role") not in MONEY_ADMIN_ROLES:
-        raise HTTPException(status_code=403, detail="Only a finance administrator can change: " + ", ".join(changed_money) + ".")
+    if changed_money and admin.get("role") != "super_admin":
+        # Phase 5 (instruction section 11): "Finance Admin implements approved rules but cannot alter them without Super Admin
+        # approval." Commission %, COD, points, KYC and GST rules are changed by a Super Admin only.
+        raise HTTPException(status_code=403, detail="Only a Super Admin can change: " + ", ".join(changed_money) + ".")
     entry = None
     if "return_window_days" in changed_money:
         # OWNER-APPROVED D-05: the return window (the commission hold frozen into each plan) - only the authorised role, with a
@@ -1375,6 +1453,7 @@ class WalletCreditBody(BaseModel):
     amount: float = Field(gt=0, le=10_000_000, allow_inf_nan=False)       # technical bound against typing errors, not a policy limit
     reason: str
     request_id: str                                                         # idempotency key: a retry or double click credits once
+    evidence: Optional[str] = None      # Phase 5: supporting evidence (document / ticket / order reference) - mandatory on request
 
     @field_validator("amount")
     @classmethod
@@ -1406,11 +1485,14 @@ async def admin_wallet_credit(body: WalletCreditBody, request: Request, admin: d
     """Decision 4 (maker-checker): a manual credit is only REQUESTED here; a different finance admin approves it
     (POST /api/admin/finance/approvals/{id}/approve), which runs `apply_wallet_credit`."""
     did = (body.distributor_id or "").strip().upper()
+    evidence = (body.evidence or "").strip()
+    if not 3 <= len(evidence) <= 500:
+        raise HTTPException(status_code=422, detail="Add the supporting evidence (document, ticket or order reference, 3-500 characters).")
     if not await db.users.find_one({"distributor_id": did}, {"_id": 1}):
         raise HTTPException(status_code=404, detail=f"Distributor {did} not found.")
     from financial_approvals import submit
     return await submit("wallet_credit", body.request_id, body.model_dump(), admin, body.reason, request,
-                        summary={"distributor_id": did, "amount": body.amount})
+                        summary={"distributor_id": did, "amount": body.amount}, evidence=evidence)
 
 
 async def apply_wallet_credit(body: WalletCreditBody, request: Optional[Request], admin: dict):
@@ -1537,6 +1619,15 @@ REPORTS = {
 }
 
 
+# Phase 5 need-to-know (instruction section 12): money reports are for the finance roles only
+FINANCE_REPORTS = ("payments", "commissions", "wallet", "withdrawals")
+
+
+def _finance_report_guard(report: str, admin: dict) -> None:
+    if report in FINANCE_REPORTS and admin.get("role") not in MONEY_ADMIN_ROLES:
+        raise HTTPException(status_code=403, detail="This report contains financial data and is limited to finance administrators.")
+
+
 def _report_projection(fields: list) -> dict:
     """Only the report's own columns leave the database: never password hashes, Aadhaar, PAN, bank details or tokens. (W4: plus the
     exact paise field of a money column, which is converted and then dropped before the row is returned.)"""
@@ -1591,6 +1682,7 @@ def _report_query(report: str, date_from: Optional[str], date_to: Optional[str])
 @router.get("/reports/{report}")
 async def get_report(report: str, request: Request, date_from: Optional[str] = None, date_to: Optional[str] = None,
                      admin: dict = Depends(require_admin)):
+    _finance_report_guard(report, admin)
     coll, q, fields = _report_query(report, date_from, date_to)
     total = await db[coll].count_documents(q)
     rows = await db[coll].find(q, _report_projection(fields)).sort("created_at", -1).to_list(REPORT_VIEW_ROWS)
@@ -1609,6 +1701,9 @@ async def export_report(report: str, request: Request, date_from: Optional[str] 
     if admin.get("role") not in EXPORT_ROLES:
         await audit_export(admin, request, report, eid, status="refused", reason="role", date_from=date_from, date_to=date_to)
         raise HTTPException(status_code=403, detail="Your role cannot export reports.")
+    if report in FINANCE_REPORTS and admin.get("role") not in MONEY_ADMIN_ROLES:
+        await audit_export(admin, request, report, eid, status="refused", reason="role", date_from=date_from, date_to=date_to)
+    _finance_report_guard(report, admin)
     coll, q, fields = _report_query(report, date_from, date_to)
     ctx = {"date_from": date_from, "date_to": date_to}
     await check_size(admin, request, report, eid, await db[coll].count_documents(q), REPORT_EXPORT_MAX, **ctx)

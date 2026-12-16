@@ -62,6 +62,8 @@ def c():
                 u = {"id": new_id(), "distributor_id": did, "full_name": did, "mobile": mob, "email": f"{did.lower()}@example.com",
                      "username": did.lower(), "password_hash": hash_password(PW), "role": role, "status": "green",
                      "account_status": "active", "created_at": now_iso(), "updated_at": now_iso()}
+                if u["role"] == "distributor" and u["status"] == "green":   # an established HG (qualifying purchase done)
+                    u["hg_qualification"] = {"order_id": "pre-existing", "status": "confirmed", "kind": "first", "benefit": True}
                 await db.users.insert_one(dict(u))
                 S[key] = u
             for key, owner in (("A", "va"), ("B", "vb")):
@@ -424,10 +426,10 @@ def test_cod_cash_and_commission_exclude_goods_a_vendor_rejected(c):
     o = _get(c, o["id"])
     assert o["payment_status"] == "paid" and o["commission_base_paise"] == line_a["taxable_paise"]
     comm = _run(c, lambda: db.commissions.find({"order_id": o["id"]}, {"_id": 0}).to_list(10))
-    # model v2: the buying HomeGenie's 30 % benefit and the link owner's 10 % - both on vendor A's goods only, never B's rejected line
-    assert sorted((x["type"], x["user_id"], x["amount_paise"]) for x in comm) == sorted([
-        ("HG_PURCHASE_BENEFIT", S["member"]["id"], round(line_a["taxable_paise"] * 30 / 100)),
-        ("HG_LINK_COMMISSION", S["cust"]["id"], round(line_a["taxable_paise"] * 10 / 100))])
+    # model v3: through another HomeGenie's link the buying HomeGenie is a customer - only the link owner's 10 %, on vendor A's
+    # goods only, never B's rejected line (and never 30 % and 10 % on one order)
+    assert [(x["type"], x["user_id"], x["amount_paise"]) for x in comm] == [
+        ("HG_LINK_COMMISSION", S["cust"]["id"], round(line_a["taxable_paise"] * 10 / 100))]
     assert _ledger_net(c, "B", o["id"])[0] == 0                          # nothing for the vendor that supplied nothing
 
 
@@ -494,7 +496,7 @@ def test_a_withdrawal_is_not_approved_or_paid_while_kyc_is_unverified(c):
 # ================================================================ C-18: interrupted approvals can be finished
 def test_an_interrupted_approval_is_listed_and_finished_exactly_once(c):
     r = c.post("/api/admin/wallet/credit", json={"distributor_id": "B12MEM", "amount": 25, "reason": "Goodwill for a delay",
-                                                 "request_id": "b12-stuck-0001"}, headers=_hdr("fin"))
+                                                 "request_id": "b12-stuck-0001", "evidence": "Ticket B12-1"}, headers=_hdr("fin"))
     aid = r.json()["approval"]["id"]
     stale = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
     _run(c, lambda: db.financial_approvals.update_one({"_id": aid}, {"$set": {"status": "approving", "checker_id": S["super"]["id"],
@@ -502,8 +504,10 @@ def test_an_interrupted_approval_is_listed_and_finished_exactly_once(c):
     listed = c.get("/api/admin/finance/approvals", headers=_hdr("fin2")).json()
     assert any(a["id"] == aid for a in listed)
     assert c.post(f"/api/admin/finance/approvals/{aid}/approve", json={}, headers=_hdr("fin")).status_code == 403   # still not the maker
-    assert c.post(f"/api/admin/finance/approvals/{aid}/approve", json={}, headers=_hdr("fin2")).status_code == 200
-    assert c.post(f"/api/admin/finance/approvals/{aid}/approve", json={}, headers=_hdr("fin2")).status_code == 409
+    # Phase 5: a manual credit is checked by a Super Admin, so the stale claim is taken over by one (a finance admin is refused)
+    assert c.post(f"/api/admin/finance/approvals/{aid}/approve", json={}, headers=_hdr("fin2")).status_code == 403
+    assert c.post(f"/api/admin/finance/approvals/{aid}/approve", json={}, headers=_hdr("super")).status_code == 200
+    assert c.post(f"/api/admin/finance/approvals/{aid}/approve", json={}, headers=_hdr("super")).status_code == 409
     txns = _run(c, lambda: db.wallet_transactions.count_documents({"user_id": S["member"]["id"], "description": {"$regex": "Goodwill"}}))
     assert txns <= 1
 

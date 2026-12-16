@@ -24,6 +24,9 @@ export default function AdminSettings() {
   useEffect(() => { API.get("/admin/settings").then(({ data }) => loaded(data)).catch(() => {}); }, []);
   // OWNER-APPROVED D-05: only the server's RETURN_WINDOW_ROLES may change the return window, and only with a reason.
   const mayChangeWindow = can(user, "returnWindow");
+  // Phase 5 (instruction section 11): money rules (commission %, points, GST, COD, withdrawal switches) are changed by a Super Admin
+  // only (admin_routes.MONEY_POLICY_SETTINGS); others see them read-only. The server enforces this.
+  const mayChangeMoney = can(user, "superAdmin");
   const windowChanged = s != null && s.return_window_days !== "" && s.return_window_days != null && Number(s.return_window_days) !== savedWindow;
 
   // ADM-01: send exactly the fields this screen shows (the server ignores unknown keys, so the old payload silently saved
@@ -65,21 +68,22 @@ export default function AdminSettings() {
       <PageHeader title={t("nav.settings")} icon={Settings} />
       <SectionCard title="Commission & Points" icon={Percent}>
         <p className="-mt-1 mb-4 text-sm text-muted2">Percentages apply to the product price before GST, on paid eligible orders placed after 10 Dec 2026. The direct-purchase benefit goes to an active HomeGenie on their own purchases; the referral commission goes to the HomeGenie whose link won the customer (first paid purchase through a valid link). Inviting people never earns anything.</p>
+        {!mayChangeMoney && <p className="mb-4 rounded-xl bg-hg-gold/10 p-3 text-xs text-ink ring-1 ring-hg-gold/25" role="note" data-testid="set-money-locked">Only a Super Admin can change commission, points, GST, cash-on-delivery and withdrawal rules. You can view them here.</p>}
         <div className="grid gap-4 md:grid-cols-2">
-          <F label="Direct-purchase benefit % (HomeGenie's own purchases)" type="number" value={s.commission_direct_pct} onChange={set("commission_direct_pct")} testid="set-direct-pct" />
-          <F label="Referral commission % (purchases through the HomeGenie's links)" type="number" value={s.commission_referral_pct} onChange={set("commission_referral_pct")} testid="set-referral-pct" />
+          <F label="Personal purchase benefit % (first qualifying purchase only, excluding GST)" type="number" value={s.commission_direct_pct} onChange={set("commission_direct_pct")} testid="set-direct-pct" disabled={!mayChangeMoney} />
+          <F label="Sharing commission % (purchases through the HomeGenie's links)" type="number" value={s.commission_referral_pct} onChange={set("commission_referral_pct")} testid="set-referral-pct" disabled={!mayChangeMoney} />
           <p className="text-xs text-muted2 sm:col-span-2" data-testid="set-team-retired">There is no inviter, team or downline commission (since 10 Dec 2026). Orders placed earlier keep the rules they were placed under; earlier team commission records are kept for the audit trail and are not released.</p>
           <div>
             <F label="Return window (days) before points release" type="number" value={s.return_window_days} onChange={set("return_window_days")} testid="set-return-window" disabled={!mayChangeWindow} />
             {!mayChangeWindow && <p className="mt-1 text-xs text-muted2" data-testid="set-return-window-locked">Only {rolesText("returnWindow")} can change the return window.</p>}
             {mayChangeWindow && windowChanged && <div className="mt-2"><F label="Reason for changing the return window" value={windowReason} onChange={(e) => setWindowReason(e.target.value)} testid="set-return-window-reason" /></div>}
           </div>
-          <F label="Point value (Rs per point)" type="number" value={s.point_value} onChange={set("point_value")} testid="set-point-value" />
-          <F label="GST %" type="number" value={s.gst_percent} onChange={set("gst_percent")} testid="set-gst" />
+          <F label="Point value (Rs per point)" type="number" value={s.point_value} onChange={set("point_value")} testid="set-point-value" disabled={!mayChangeMoney} />
+          <F label="GST %" type="number" value={s.gst_percent} onChange={set("gst_percent")} testid="set-gst" disabled={!mayChangeMoney} />
         </div>
         <div className="my-5 border-t border-brand-50" />
         <div className="grid gap-4 md:grid-cols-2">
-          <F label="Cash handling fee (COD)" type="number" value={s.cod_fee} onChange={set("cod_fee")} testid="set-cod-fee" />
+          <F label="Cash handling fee (COD)" type="number" value={s.cod_fee} onChange={set("cod_fee")} testid="set-cod-fee" disabled={!mayChangeMoney} />
           <F label="Bronze badge — monthly sales" type="number" value={s.badge_t1_sales} onChange={set("badge_t1_sales")} testid="set-badge-1" />
           <F label="Silver badge — monthly sales" type="number" value={s.badge_t2_sales} onChange={set("badge_t2_sales")} testid="set-badge-2" />
           <F label="Gold badge — monthly sales" type="number" value={s.badge_t3_sales} onChange={set("badge_t3_sales")} testid="set-badge-3" />
@@ -87,9 +91,9 @@ export default function AdminSettings() {
         </div>
       </SectionCard>
       <SectionCard bodyClassName="space-y-2.5">
-        <label className="hg-tile flex cursor-pointer items-center justify-between gap-3 rounded-xl p-3.5 text-sm text-ink"><span className="min-w-0">Cash on delivery available</span><Switch checked={s.cod_enabled} onCheckedChange={(v) => setS((p) => ({ ...p, cod_enabled: v }))} data-testid="set-cod-enabled" /></label>
-        <label className="hg-tile flex cursor-pointer items-center justify-between gap-3 rounded-xl p-3.5 text-sm text-ink"><span className="min-w-0">Allow point withdrawal to bank</span><Switch checked={s.points_withdrawal_enabled} onCheckedChange={(v) => setS((p) => ({ ...p, points_withdrawal_enabled: v }))} data-testid="set-withdraw-enabled" /></label>
-        <label className="hg-tile flex cursor-pointer items-center justify-between gap-3 rounded-xl p-3.5 text-sm text-ink"><span className="min-w-0">Require identity verification before point withdrawal</span><Switch checked={s.require_kyc_for_withdrawal} onCheckedChange={(v) => setS((p) => ({ ...p, require_kyc_for_withdrawal: v }))} data-testid="set-kyc-req" /></label>
+        <label className="hg-tile flex cursor-pointer items-center justify-between gap-3 rounded-xl p-3.5 text-sm text-ink"><span className="min-w-0">Cash on delivery available</span><Switch checked={s.cod_enabled} onCheckedChange={(v) => setS((p) => ({ ...p, cod_enabled: v }))} data-testid="set-cod-enabled" disabled={!mayChangeMoney} /></label>
+        <label className="hg-tile flex cursor-pointer items-center justify-between gap-3 rounded-xl p-3.5 text-sm text-ink"><span className="min-w-0">Allow point withdrawal to bank</span><Switch checked={s.points_withdrawal_enabled} onCheckedChange={(v) => setS((p) => ({ ...p, points_withdrawal_enabled: v }))} data-testid="set-withdraw-enabled" disabled={!mayChangeMoney} /></label>
+        <label className="hg-tile flex cursor-pointer items-center justify-between gap-3 rounded-xl p-3.5 text-sm text-ink"><span className="min-w-0">Require identity verification before point withdrawal</span><Switch checked={s.require_kyc_for_withdrawal} onCheckedChange={(v) => setS((p) => ({ ...p, require_kyc_for_withdrawal: v }))} data-testid="set-kyc-req" disabled={!mayChangeMoney} /></label>
       </SectionCard>
       <SectionCard title="Company Information" icon={Building2}>
         <div className="grid gap-4 md:grid-cols-2">

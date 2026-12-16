@@ -162,11 +162,10 @@ def test_bank_snapshot_is_minimal_and_never_holds_the_full_account(c):
     assert ACCT not in json.dumps(d)
     audit = _run(c, lambda: db.audit_logs.find({"entity_id": sid}, {"_id": 0}).to_list(10))
     assert audit and ACCT not in json.dumps(audit)
-    for who in ("fin", "supp"):
-        listing = c.get("/api/admin/finance/settlements", headers=_hdr(who)).json()
-        assert ACCT not in json.dumps(listing)
-    row = [x for x in c.get("/api/admin/finance/settlements", headers=_hdr("supp")).json()["items"] if x["id"] == sid][0]
-    assert "bank" not in row["snapshot_summary"] and "snapshot" not in row            # support sees no payee bank details
+    listing = c.get("/api/admin/finance/settlements", headers=_hdr("fin")).json()
+    assert ACCT not in json.dumps(listing)
+    # Phase 5 need-to-know (instruction section 12): support no longer reads the settlement list at all
+    assert c.get("/api/admin/finance/settlements", headers=_hdr("supp")).status_code == 403
     row = [x for x in c.get("/api/admin/finance/settlements", headers=_hdr("fin")).json()["items"] if x["id"] == sid][0]
     assert row["snapshot_summary"]["bank"]["account_masked"] == "XXXX5544" and "snapshot" not in row
     assert c.get(f"/api/admin/finance/settlements/{sid}", headers=_hdr("supp")).status_code == 403

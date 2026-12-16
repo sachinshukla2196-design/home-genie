@@ -31,6 +31,12 @@ KINDS = {"wallet_credit": "Manual wallet credit", "vendor_adjustment": "Vendor l
          "duplicate_refund": "Duplicate payment marked refunded"}
 
 
+# Phase 5 (instruction section 12): "Manual financial adjustments require documented reason, supporting evidence and Super Admin
+# approval." The checker of these kinds must be a Super Admin (the maker may be any finance admin, and is never the checker).
+# Refund write-offs / reductions / duplicate refunds keep the owner's decisions P0-02 and P03DC-OD-01 (a second finance admin).
+SUPER_ADMIN_CHECK_KINDS = ("wallet_credit", "vendor_adjustment")
+
+
 def require_finance_admin(admin: dict = Depends(require_admin)) -> dict:
     if admin.get("role") not in FINANCE_ROLES:
         raise HTTPException(status_code=403, detail="Finance access required.")
@@ -38,12 +44,14 @@ def require_finance_admin(admin: dict = Depends(require_admin)) -> dict:
 
 
 def _public(a: dict) -> dict:
-    return {k: a.get(k) for k in ("id", "kind", "label", "status", "summary", "reason", "maker_id", "maker_role", "created_at",
-                                  "checker_id", "decided_at", "decision_note", "result", "target")}
+    out = {k: a.get(k) for k in ("id", "kind", "label", "status", "summary", "reason", "evidence", "maker_id", "maker_role", "created_at",
+                                 "checker_id", "decided_at", "decision_note", "result", "target")}
+    out["checker_roles"] = ["super_admin"] if a.get("kind") in SUPER_ADMIN_CHECK_KINDS else list(FINANCE_ROLES)
+    return out
 
 
 async def submit(kind: str, key: str, payload: dict, maker: dict, reason: str, request: Optional[Request], summary: dict,
-                 target: Optional[str] = None) -> dict:
+                 target: Optional[str] = None, evidence: Optional[str] = None) -> dict:
     if kind not in KINDS:
         raise HTTPException(status_code=400, detail="Unknown controlled action.")
     aid = f"{kind}:{key}"
@@ -54,15 +62,16 @@ async def submit(kind: str, key: str, payload: dict, maker: dict, reason: str, r
         return {"status": existing["status"], "approval": _public(existing), "already": True}
     doc = {"_id": aid, "id": aid, "kind": kind, "label": KINDS[kind], "status": "pending", "payload": payload, "summary": summary,
            "reason": (reason or "").strip(), "maker_id": maker["id"], "maker_role": maker.get("role"), "created_at": now_iso(),
-           **({"target": target} if target else {})}
+           **({"target": target} if target else {}), **({"evidence": evidence.strip()} if evidence else {})}
     try:
         await db.financial_approvals.insert_one(doc)
     except Exception:                                     # a concurrent duplicate submission: report the stored one
         existing = await db.financial_approvals.find_one({"_id": aid})
         return {"status": existing["status"], "approval": _public(existing), "already": True}
     await log_audit(maker, "financial_action_requested", kind, aid, new_value={"summary": summary, "reason": doc["reason"]}, request=request)
+    who = "A Super Admin" if kind in SUPER_ADMIN_CHECK_KINDS else "A different finance administrator"
     return {"status": "pending_approval", "approval": _public(doc),
-            "message": "Request recorded. A different finance administrator must approve it before anything moves."}
+            "message": f"Request recorded. {who} must approve it before anything moves."}
 
 
 async def submit_for_target(kind: str, target: str, payload: dict, maker: dict, reason: str, request: Optional[Request],
@@ -145,6 +154,8 @@ async def approve(approval_id: str, body: DecisionIn, request: Request, admin: d
         raise HTTPException(status_code=404, detail="Request not found.")
     if a["maker_id"] == admin["id"]:
         raise HTTPException(status_code=403, detail="You requested this action, so a different finance administrator must approve it.")
+    if a.get("kind") in SUPER_ADMIN_CHECK_KINDS and admin.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="A manual financial adjustment must be approved by a Super Admin.")
     # Batch 12 (audit C-18): an approval interrupted after its claim (crash, timeout) stayed "approving" for ever. Once the claim
     # is older than STALE_APPROVING, any finance admin other than the maker may take it over and finish it. A claim that is
     # still fresh is never taken (so concurrent clicks run the action once). Re-running an interrupted one is safe: both

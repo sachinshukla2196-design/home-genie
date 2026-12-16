@@ -90,6 +90,8 @@ def c():
                      "password_hash": hash_password("Pass-1234x"), "role": role,
                      "status": "customer" if role == "customer" else "green", "account_status": "active",
                      "created_at": now_iso(), "updated_at": now_iso()}
+                if u.get("role") == "distributor" and u.get("status") == "green":   # an established HG (qualifying purchase done)
+                    u["hg_qualification"] = {"order_id": "pre-existing", "status": "confirmed", "kind": "first", "benefit": True}
                 await db.users.insert_one(dict(u))
                 S[key] = u
             S["vA"] = {"id": new_id(), "user_id": S["va"]["id"], "vendor_code": "P3BA", "business_name": "Vendor 3B", "status": "approved",

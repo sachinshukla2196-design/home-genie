@@ -85,7 +85,9 @@ def test_non_finance_roles_change_only_non_money_settings(c):
 
 
 def test_invalid_settings_are_refused_not_silently_saved(c):
-    r = c.put("/api/admin/settings", json={"commission_direct_pct": 80, "commission_referral_pct": 30}, headers=_hdr("fin"))
+    # Phase 5 (instruction section 11): money rules are changed by a Super Admin only; a finance admin is refused outright
+    assert c.put("/api/admin/settings", json={"commission_direct_pct": 25}, headers=_hdr("fin")).status_code == 403
+    r = c.put("/api/admin/settings", json={"commission_direct_pct": 80, "commission_referral_pct": 30}, headers=_hdr("super"))
     assert r.status_code == 422
     assert c.get("/api/admin/settings", headers=_hdr("fin")).json()["commission_direct_pct"] == 30
 

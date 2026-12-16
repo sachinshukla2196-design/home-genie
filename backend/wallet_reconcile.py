@@ -7,6 +7,7 @@ Some writers also move the aggregates directly and then write an informational r
     WITHDRAWAL HELD            withdrawal requested: available -> pending
     WITHDRAWAL PAID            withdrawal paid: pending -> total_withdrawn
     WITHDRAWAL REJECTED        withdrawal rejected: pending -> available
+    WITHDRAWAL FAILED          a paid payout came back from the bank: total_withdrawn -> available (Phase 5)
 The rules below reproduce those effects from the ledger. Amounts are integer paise. Nothing here writes to the database.
 """
 from core import db, to_paise, WALLET_FIELDS
@@ -34,9 +35,10 @@ def expected_aggregates(rows: list) -> dict:
     held = total(lambda r: r.get("type") in holds and r.get("status") == "HELD")
     paid = total(lambda r: r.get("type") in holds and r.get("status") == "PAID")
     rejected = total(lambda r: r.get("type") in holds and r.get("status") == "REJECTED")
+    failed = total(lambda r: r.get("type") == "WITHDRAWAL" and r.get("status") == "FAILED")
 
     total_earned = credited + released - clawback_released
-    total_withdrawn = debited + paid
+    total_withdrawn = debited + paid - failed
     open_holds = held - paid - rejected                       # withdrawals requested and not yet settled
     return {
         "total_earned": total_earned,

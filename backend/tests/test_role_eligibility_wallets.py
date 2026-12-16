@@ -37,7 +37,8 @@ def _u(key, role="distributor", status="green", sponsor=None):
     S[key] = uid
     return {"id": uid, "distributor_id": ("E" + uid[:7]).upper(), "full_name": key, "mobile": "7" + f"{abs(hash(uid)) % 10**9:09d}",
             "email": f"{key}-{uid[:5]}@example.com", "password_hash": hash_password("x" * 12), "role": role, "status": status,
-            "account_status": "active", "sponsor_user_id": sponsor, "created_at": now_iso(), "updated_at": now_iso()}
+            "account_status": "active", "sponsor_user_id": sponsor, "created_at": now_iso(), "updated_at": now_iso(),
+            **({"hg_qualification": {"order_id": "pre-existing", "status": "confirmed", "kind": "first", "benefit": True}} if role == "distributor" and status == "green" else {})}
 
 
 @pytest.fixture(scope="module")
@@ -116,7 +117,7 @@ def test_a_green_distributor_earns_as_the_link_owner_only_never_as_an_inviter(c)
     assert set(as_inviter) == {("HG_LINK_COMMISSION", S["green_d1"])}
     as_team = _comms(c, _shop(c, "green_d2")["id"])                            # two levels up: nothing either (no team commission)
     assert set(as_team) == {("HG_LINK_COMMISSION", S["green_d2"])}
-    assert _run(c, lambda: db.commission_plans.find_one({"_id": o["id"]}))["eligibility_rule"] == "distributor_green_v1"
+    assert _run(c, lambda: db.commission_plans.find_one({"_id": o["id"]}))["eligibility_rule"] == "approved_and_qualified_v2"
 
 
 @pytest.mark.parametrize("key", ["red", *ROLES])
@@ -139,7 +140,7 @@ def test_ineligible_roles_get_no_direct_purchase_benefit_on_their_own_orders(c, 
         assert r.status_code in (401, 403), r.text
         return
     oid = r.json()["id"]
-    assert r.json()["hg_benefit_at_order"] is False
+    assert r.json()["hg_personal_qualifying"] is False
     _run(c, lambda: db.orders.update_one({"id": oid}, {"$set": {"payment_status": "paid", "paid_at": now_iso()}}))
     o = _run(c, lambda: db.orders.find_one({"id": oid}, {"_id": 0}))
     me = _run(c, lambda: db.users.find_one({"id": S[key]}, {"_id": 0}))
@@ -152,7 +153,8 @@ def test_an_ineligible_seller_on_an_existing_order_earns_nothing_at_distribution
     oid = new_id()
     o = {"id": oid, "order_number": "RE-" + oid[:5], "user_id": S["buyer"], "seller_user_id": S["vendor"], "payment_method": "online",
          "payment_status": "paid", "status": "delivered", "subtotal": 1000.0, "subtotal_paise": 100000, "total": 1050.0, "total_paise": 105000,
-         "fulfilments": [], "items": [], "paid_at": now_iso(), "created_at": now_iso()}
+         "fulfilments": [], "items": [], "paid_at": now_iso(), "created_at": now_iso(), "marketing": {"basis": "candidate"}}
+    _run(c, lambda: db.referral_winners.delete_many({"_id": S["buyer"]}))      # no earlier winner: the vendor's link is all there is
     _run(c, lambda: db.orders.insert_one(dict(o)))
     b = _run(c, lambda: db.users.find_one({"id": S["buyer"]}, {"_id": 0}))
     _run(c, lambda: distribute_sale_commissions(o, b))
@@ -160,15 +162,15 @@ def test_an_ineligible_seller_on_an_existing_order_earns_nothing_at_distribution
 
 
 def test_own_purchase_protection_still_holds(c):
-    # green buys through the link of green_d1, whom green invited: green gets the 30 % benefit as the BUYER and nothing as the
-    # inviter; green_d1 gets the 10 % as the link owner
+    # model v3 (owner decisions 2026-12-15): green (already qualified) buys through the link of green_d1, whom green invited:
+    # green is a customer there - no 30 % and nothing as the inviter; green_d1 gets the 10 % as the link owner
     o = _shop(c, "green_d1", buyer="green")
     got = _comms(c, o["id"])
-    assert set(got) == {("HG_PURCHASE_BENEFIT", S["green"]), ("HG_LINK_COMMISSION", S["green_d1"])}
-    assert got[("HG_PURCHASE_BENEFIT", S["green"])]["amount_paise"] == BENEFIT_30
-    # green's own link on green's own order is a self-referral: only the benefit, never a link commission to themself
+    assert set(got) == {("HG_LINK_COMMISSION", S["green_d1"])} and got[("HG_LINK_COMMISSION", S["green_d1"])]["amount_paise"] == LINK_10
+    # green's own link on green's own order is a self-referral: never a link commission to themself, and a later own
+    # purchase earns no further 30 % (that is only on the first qualifying purchase - tests/test_hg_programme.py)
     own = _shop(c, "green", buyer="green")
-    assert own.get("seller_user_id") is None and set(_comms(c, own["id"])) == {("HG_PURCHASE_BENEFIT", S["green"])}
+    assert own.get("seller_user_id") is None and _comms(c, own["id"]) == {}
 
 
 # ================================================================ distributor converted to vendor
@@ -227,13 +229,16 @@ def _w(c, key="hg"):
     return {f: w.get(f + "_paise", 0) for f in ("pending_balance", "available_balance", "total_earned", "total_withdrawn")}
 
 
-def _sale(c, key="hg", sub=1000.0, release=True):
+def _sale(c, key="hg", sub=3000.0, release=True):
+    """A synthetic paid order through `key`'s link. Model v3: the link HomeGenie earns 10 %, so the Rs 3,000 default earns Rs 300."""
     oid = new_id()
     sp = round(sub * 100)
     o = {"id": oid, "order_number": "NW-" + oid[:5], "user_id": S["buyer"], "seller_user_id": S[key], "payment_method": "online",
          "payment_status": "paid", "status": "delivered", "subtotal": sub, "subtotal_paise": sp, "total": sub * 1.05, "total_paise": round(sp * 1.05),
          "fulfilments": [], "items": [], "refunded_paise": 0, "refunded_amount": 0.0, "paid_at": now_iso(), "created_at": now_iso(),
-         "delivered_at": OLD}                                     # decision 2: delivered long ago, so a release is due
+         "delivered_at": OLD,                                     # decision 2: delivered long ago, so a release is due
+         "marketing": {"basis": "candidate"}}                      # placed through the HomeGenie's link (model v3 attribution)
+    _run(c, lambda: db.referral_winners.delete_many({"_id": S["buyer"]}))
     _run(c, lambda: db.orders.insert_one(dict(o)))
     b = _run(c, lambda: db.users.find_one({"id": S["buyer"]}, {"_id": 0}))
     _run(c, lambda: distribute_sale_commissions(o, b))
@@ -252,7 +257,7 @@ def _withdraw(c, amount, key="hg"):
 
 
 def _review(c, wid, action, who="fin"):
-    body = {"action": action, "note": "test"}
+    body = {"action": action, "note": "test reason for the action"}    # Phase 5: reject needs a 10+ character reason
     if action == "mark_paid":
         body["payout_reference"] = "UTR-" + wid[:12]
         approved = _run(c, lambda: db.withdrawal_requests.find_one({"id": wid}))
@@ -306,7 +311,7 @@ def test_pending_clawback_is_safe_and_released_clawback_can_go_negative_then_fut
         assert r.status_code == 409 and "cannot be paid" in r.text
         assert _w(c) == w and _run(c, lambda: db.withdrawal_requests.find_one({"id": wid}))["status"] == "approved"
     # future earnings net the deficit; then the reserved withdrawal is safe and can be paid once
-    _sale(c, sub=2000.0)
+    _sale(c, sub=6000.0)
     assert _w(c)["available_balance"] == start["available_balance"] + 30000
     assert _review(c, wid, "mark_paid").status_code == 200
     again = _review(c, wid, "mark_paid")
@@ -360,7 +365,7 @@ def test_concurrent_pay_and_reject_apply_exactly_one(c):
 
     async def race():
         return await asyncio.gather(admin_routes.review_withdrawal(wid, _pay_model(wid), None, admin=fin),
-                                    admin_routes.review_withdrawal(wid, admin_routes.WithdrawalReview(action="reject"), None, admin=fin),
+                                    admin_routes.review_withdrawal(wid, admin_routes.WithdrawalReview(action="reject", note="test reason for the action"), None, admin=fin),
                                     return_exceptions=True)
     _run(c, race)
     ops = _run(c, lambda: db.wallets.find_one({"user_id": S["hg"]}))["applied_ops"]

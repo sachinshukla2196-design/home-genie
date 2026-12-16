@@ -349,17 +349,21 @@ def seed():
         ok(c.post("/api/vendor/staff/accept", json={"token": inv["token"], "mobile": mobile, "full_name": name, "password": PW["staff"]}), f"accept {role}")
         account("Vendor", f"Vendor 1 Staff — {name}", role, mobile, PW["staff"], "/vendor/login")
 
-    # ---------------- HomeGenies (register -> own qualifying purchase -> admin activation). Work order 2026-12-11 Part 3: the
+    # ---------------- HomeGenies (owner decisions 2026-12-15): register (application) -> admin suitability assessment and approval ->
+    # FIRST qualifying personal purchase (>= Rs 2,500 excluding GST), which earns the 30 % benefit once and unlocks sharing. The
     # inviter / team structure is retired, so nobody registers "under" anybody and no invitation is recorded.
     g = {}
     g["meera"] = register_genie("meera", "Meera Iyer", "9840000101", "meera@demo.homegenies.test", "", PW["genie"])
     addr_g = {"full_name": "Meera Iyer", "mobile": "9840000101", "line1": "Flat 3B, Lodhi Colony", "city": "New Delhi", "state": "Delhi", "pincode": "110003"}
 
+    def approve_hg(key):
+        ok(c.post(f"/api/admin/activations/{g[key]['id']}/approve", headers=H("admin"),
+                  json={"assessment_note": "Demo assessment: identity and suitability reviewed (illustrative)."}), f"approve {key}")
+
     def activate(key, addr, items):
-        o = order(key, addr, items)
+        approve_hg(key)                                       # approval first, no purchase needed
+        o = order(key, addr, items)                           # then the qualifying purchase (30 % benefit, once)
         pay(key, o["id"], f"DEMOUPI{o['order_number']}")
-        ok(c.post(f"/api/admin/activations/{g[key]['id']}/approve", headers=H("admin"), json={"order_id": o["id"], "note": "Demo activation purchase"}),
-           f"activate {key}")
         return o
 
     act = {"meera": activate("meera", addr_g, [{"product_id": P["kss"]["id"], "quantity": 1}])}
@@ -394,7 +398,7 @@ def seed():
     pay("imran", a3["id"], f"DEMOUPI{a3['order_number']}")
     fulfil("v1", a3["id"], ["accepted", "packed", "dispatched", "delivered"])
     # ---------------- DEMO SCENARIOS (work order Part 9) in the demo catalogue, still in the release-window-0 phase
-    # 5: an ACTIVE HomeGenie buys for herself -> 30 % direct-purchase benefit to Priya
+    # 5: Priya (already qualified) buys for herself again -> no second 30 % benefit and nobody's 10 % (benefit = first purchase only)
     s5 = order("priya", {**addr_g, "full_name": "Priya Sharma", "mobile": "9840000103"}, [{"product_id": D["electric-kettle"]["id"], "quantity": 1}])
     pay("priya", s5["id"], f"DEMOUPI{s5['order_number']}")
     fulfil("v5", s5["id"], ["accepted", "packed", "dispatched", "delivered"])
@@ -497,11 +501,11 @@ def seed():
        "ticket reply")
 
     # ---------------- DEMO SCENARIOS continued
-    # 3 + 4: a new HomeGenie makes a qualifying Rs 2,500 (before GST) demo purchase and pays; she waits in the admin's activation queue
+    # 3 + 4: a new HomeGenie applies; before approval her Rs 2,500+ purchase earns nothing; she waits for the admin's assessment
     g["kiran"] = register_genie("kiran", "Kiran Desai", "9840000105", "kiran@demo.homegenies.test", "", PW["genie"])
     s3 = order("kiran", {**addr_g, "full_name": "Kiran Desai", "mobile": "9840000105"}, [{"product_id": D["soft-silk-festive-saree"]["id"], "quantity": 1}])
     pay("kiran", s3["id"], f"DEMOUPI{s3['order_number']}")
-    account("Home Genies", "Home Genie 5 — Kiran Desai (qualifying purchase paid: approve her in Admin > Activations)", "distributor (HomeGenie)",
+    account("Home Genies", "Home Genie 5 — Kiran Desai (application waiting: assess and approve her in Admin > Activations)", "distributor (HomeGenie)",
             "9840000105", PW["genie"], "/login")
     # 10 + 11: an admin creates a promotion, a second admin approves it, it is published, and HomeGenie sharing is enabled with a reason
     from datetime import timedelta
@@ -603,11 +607,39 @@ def seed():
              "ravi unpaid order")
     checks["20_click_and_unpaid"] = {"commissions": len(C({"order_id": s20["id"]})),
                                      "winner": run(lambda: db.referral_winners.count_documents({"_id": s20["user_id"]}))}
+    # 21 (owner decisions 2026-12-15): Lata is approved, her qualifying purchase is paid (30 % pending), the vendor cannot supply it
+    #     and finance refunds it inside the return window -> the benefit is reversed in full and withdrawals are paused (purchase-
+    #     related suspension); a replacement qualifying purchase is paid -> the suspension clears, with NO second 30 % benefit
+    g["lata"] = register_genie("lata", "Lata Pillai", "9840000106", "lata@demo.homegenies.test", "", PW["genie"])
+    approve_hg("lata")
+    addr_l = {**addr_g, "full_name": "Lata Pillai", "mobile": "9840000106"}
+    q1 = order("lata", addr_l, [{"product_id": D["soft-silk-festive-saree"]["id"], "quantity": 1}])
+    pay("lata", q1["id"], f"DEMOUPI{q1['order_number']}")
+    fulfil("v5", q1["id"], ["rejected"])
+    case_l = run(lambda: db.refund_cases.find_one({"order_id": q1["id"]}, {"_id": 0}))
+    ok(c.post(f"/api/admin/refund-cases/{case_l['id']}/action", headers=H("accounts"), json={"action": "initiate", "method": "manual"}),
+       "lata refund initiate")
+    ok(c.post(f"/api/admin/refund-cases/{case_l['id']}/action", headers=H("super"), json={
+        "action": "confirm", "reference": f"DEMOREF{q1['order_number']}", "confirmation_type": "manual_reconciliation",
+        "note": "Demo only: simulated refund, no money moved"}), "lata refund confirm")
+    lata_mid = run(lambda: db.users.find_one({"id": g["lata"]["id"]}, {"_id": 0}))
+    blocked = c.post("/api/withdrawals", headers=H("lata"), json={"amount": 1})
+    q2 = order("lata", addr_l, [{"product_id": D["soft-silk-festive-saree"]["id"], "quantity": 1}])
+    pay("lata", q2["id"], f"DEMOUPI{q2['order_number']}")
+    lata_end = run(lambda: db.users.find_one({"id": g["lata"]["id"]}, {"_id": 0}))
+    checks["21_refunded_qualifying_purchase"] = {
+        "benefit": [state_of(x) for x in C({"order_id": q1["id"]})], "suspended": bool((lata_mid.get("hg_suspensions") or {}).get("purchase")),
+        "withdrawal_http": blocked.status_code, "replacement_commissions": len(C({"order_id": q2["id"]})),
+        "cleared": not (lata_end.get("hg_suspensions") or {}).get("purchase"), "qualification": (lata_end.get("hg_qualification") or {}).get("kind")}
+    account("Home Genies", "Home Genie 6 — Lata Pillai (qualifying purchase refunded, then replaced)", "distributor (HomeGenie)",
+            "9840000106", PW["genie"], "/login")
     REPORT["scenario_checks"] = checks
     REPORT["demo_scenarios"] = {
         "1_regular_shopper": "Sunita Rao bought demo products without a link", "2_not_yet_qualified": "Neha Gupta (small purchase only)",
-        "3_qualifying_purchase": "Kiran Desai paid a Rs 2,500+ (before GST) demo order", "4_admin_approval": "Admin > Activations: approve Kiran",
-        "5_active_hg_purchase": "Priya bought the demo kettle: 30% direct-purchase benefit", "6_product_link": f"Priya's link /s/{link['code']}",
+        "3_application": "Kiran Desai applied (her purchase before approval earns nothing)",
+        "4_admin_approval": "Admin > Activations: assess and approve Kiran; Meera, Anita, Priya and Lata were approved first, then made "
+                            "their first Rs 2,500+ (excl. GST) purchase, which earned the 30% once",
+        "5_later_own_purchase": "Priya bought the demo kettle after qualifying: no second 30% benefit", "6_product_link": f"Priya's link /s/{link['code']}",
         "7_customer_opens_link": "Asha Nair opened Priya's link", "8_purchase_through_link": "Asha bought 2 cotton sarees through it",
         "9_referral_earning": "Priya's 10% referral commission (Share & Earn)", "10_promotion_published": "Festive sarees (demo)",
         "11_sharing_enabled": "HomeGenie sharing enabled with a reason", "12_hg_shares": "Priya > Share products > Promotions",
@@ -617,7 +649,9 @@ def seed():
         "17_attribution_after_refund": "Deepa then bought via Priya's link: Anita stays her HomeGenie and earns the 10%",
         "18_inactive_hg_no_commission": "Farah opened inactive Neha's link: no referral, no commission",
         "19_duplicate_payment_event": "A repeated payment confirmation for Asha's order created no second commission",
-        "20_click_or_unpaid_no_commission": "Ravi opened Priya's link and left the order unpaid: nothing earned"}
+        "20_click_or_unpaid_no_commission": "Ravi opened Priya's link and left the order unpaid: nothing earned",
+        "21_qualifying_purchase_refunded": "Lata's qualifying purchase was refunded: 30% reversed, withdrawals paused; her paid "
+                                           "replacement purchase cleared the pause without a second 30%"}
 
     # ---------------- tag everything as this demo batch
     async def tag():

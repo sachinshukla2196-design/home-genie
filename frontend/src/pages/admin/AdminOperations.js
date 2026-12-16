@@ -66,7 +66,7 @@ async function run(fn, ok, reload) {
   catch (e) { toast.error(apiError(e)); }
 }
 
-function Approvals({ fin }) {
+function Approvals({ fin, me }) {
   const [s, reload] = useList("/admin/finance/approvals", { status: "pending" }, fin);
   if (!fin) return <p className="text-sm text-muted2">Finance administrators only.</p>;
   return <Table testid="ops-approvals" state={s} empty="Nothing waiting for a second approval." columns={[
@@ -77,9 +77,11 @@ function Approvals({ fin }) {
         Lower refund {a.summary.case} from {rupees(a.summary.current_amount_paise)} to {rupees(a.summary.proposed_amount_paise)} ({rupees(a.summary.current_amount_paise - a.summary.proposed_amount_paise)} less)
         {a.summary.original_amount_paise > a.summary.current_amount_paise && <> · originally {rupees(a.summary.original_amount_paise)}</>}</div>}
       <span className="font-mono text-xs">{Object.entries(a.summary || {}).filter(([k]) => !k.endsWith("_paise")).map(([k, v]) => `${k}: ${v}`).join(" · ")}</span></> },
-    { h: "Reason", r: (a) => a.reason },
+    { h: "Reason", r: (a) => <>{a.reason}{a.evidence && <div className="text-xs text-muted2" data-testid={`appr-evidence-${a.id}`}>Evidence: {a.evidence}</div>}</> },
     { h: "", r: (a) => <>
-      <Act testid={`appr-ok-${a.id}`} onClick={() => run(() => API.post(`/admin/finance/approvals/${encodeURIComponent(a.id)}/approve`, { note: "" }), "Approved and applied", reload)}>Approve</Act>
+      {/* Phase 5: manual adjustments are approved by a Super Admin (financial_approvals.SUPER_ADMIN_CHECK_KINDS); the server enforces it */}
+      {(a.checker_roles || []).includes(me?.role) && a.maker_id !== me?.id ? <Act testid={`appr-ok-${a.id}`} onClick={() => run(() => API.post(`/admin/finance/approvals/${encodeURIComponent(a.id)}/approve`, { note: "" }), "Approved and applied", reload)}>Approve</Act>
+        : <span className="mr-2 text-xs text-muted2" data-testid={`appr-wait-${a.id}`}>{a.maker_id === me?.id ? "You requested this" : "Needs a Super Admin"}</span>}
       <Act danger onClick={() => { const n = ask("Reason for rejecting (at least 5 characters):"); if (n !== null) run(() => API.post(`/admin/finance/approvals/${encodeURIComponent(a.id)}/reject`, { note: n }), "Rejected", reload); }}>Reject</Act>
     </> },
   ]} />;
@@ -233,7 +235,7 @@ export default function AdminOperations() {
         {TABS.map(([k, label]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} data-testid={`ops-tab-${k}`}
           className={`h-10 rounded-full px-5 text-sm font-semibold ${tab === k ? "hg-chip-on text-white" : "hg-chip-off"}`}>{label}</button>)}
       </div>
-      <SectionCard><View key={`${tab}-${nonce}`} fin={fin} /></SectionCard>
+      <SectionCard><View key={`${tab}-${nonce}`} fin={fin} me={user} /></SectionCard>
     </div>
   );
 }

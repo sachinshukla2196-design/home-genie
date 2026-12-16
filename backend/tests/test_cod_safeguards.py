@@ -41,7 +41,8 @@ def _person(key, role="distributor", status="green", sponsor=None):
     S[key] = uid
     return {"id": uid, "distributor_id": "C" + uid[:7].upper(), "full_name": key, "mobile": "9" + f"{abs(hash(uid)) % 10**9:09d}",
             "email": f"{key}-{uid[:6]}@example.com", "password_hash": hash_password(PW), "role": role, "status": status,
-            "account_status": "active", "sponsor_user_id": sponsor, "created_at": now_iso(), "updated_at": now_iso()}
+            "account_status": "active", "sponsor_user_id": sponsor, "created_at": now_iso(), "updated_at": now_iso(),
+            **({"hg_qualification": {"order_id": "pre-existing", "status": "confirmed", "kind": "first", "benefit": True}} if role == "distributor" and status == "green" else {})}
 
 
 @pytest.fixture(scope="module")
@@ -168,7 +169,7 @@ def test_a_valid_courier_confirmation_is_recorded_with_its_evidence_and_confirmi
     assert ev["type"] == "courier_confirmation" and ev["reference"] == "AWB-TEST-8001"
     assert ev["recorded_by"] == S["admin"] and ev["verified_by_system"] is False
     assert ev["expected_paise"] == TOTAL_P and ev["collected_paise"] == TOTAL_P
-    assert _commissions(c, oid) == 2                                       # attributed seller and referrer (team commission is retired)
+    assert _commissions(c, oid) == 1                                       # model v3: the link HomeGenie's 10 % only (no inviter/team)
     assert _team_commissions(c, oid) == 0
 
 
@@ -246,10 +247,10 @@ def test_a_manual_exception_resolved_with_full_review_evidence_credits_once_and_
     assert d["resolution_evidence"]["type"] == "courier_confirmation" and d["resolution_evidence"]["reference"] == "AWB-REVIEW-9002"
     assert d["resolution_evidence"]["collected_paise"] == TOTAL_P and d["reported_by"] == S["admin"]
     assert o["cod_collection"]["recorded_by"] == S["finance2"] and o["cod_collection"]["verified_by_system"] is False
-    assert _commissions(c, oid) == 2 and _team_commissions(c, oid) == 0
+    assert _commissions(c, oid) == 1 and _team_commissions(c, oid) == 0     # model v3: the link HomeGenie's 10 % only
     led = _ledger(c, oid)
     assert _resolve(c, oid, "finance2", _resolve_body()).status_code == 404       # already resolved; nothing repeats
-    assert _commissions(c, oid) == 2 and _ledger(c, oid) == led
+    assert _commissions(c, oid) == 1 and _ledger(c, oid) == led
 
 
 def test_accept_short_closes_the_order_but_never_distributes_commission(c):

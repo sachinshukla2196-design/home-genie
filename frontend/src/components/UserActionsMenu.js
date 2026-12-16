@@ -1,5 +1,5 @@
 import React from "react";
-import { Ban, KeyRound, Loader2, MoreVertical, Pencil, Trash2, UserCheck, Wallet } from "lucide-react";
+import { Ban, KeyRound, Loader2, MoreVertical, Pencil, PauseCircle, PlayCircle, Trash2, UserCheck, Wallet } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { can } from "@/lib/roles";
 
@@ -14,6 +14,8 @@ import { can } from "@/lib/roles";
  *   credit         always, as before (the server requires a finance admin and maker-checker approval).
  *   block/unblock  one or the other, by `blocked`.
  *   delete         always, with the page's confirmation (the server deactivates; it never erases).
+ *   suspend /      Phase 5: an APPROVED HomeGenie and an approver - compliance suspension (fraud / policy) with reason and evidence,
+ *   reactivate     or reactivation after review. Money out stops; links, shop and sales continue. The server enforces the roles.
  */
 export const RESET_ROLES = ["super_admin", "admin"];
 
@@ -22,6 +24,9 @@ export function userRowActions(u, me) {
   const out = [];
   if (u.role === "distributor" && u.status !== "green" && can(me, "activationApprover")) out.push("approve");
   out.push("edit");
+  if (u.role === "distributor" && u.status === "green" && can(me, "activationApprover")) {
+    out.push(u.hg_suspensions?.compliance ? "reactivate" : "suspend");
+  }
   if (RESET_ROLES.includes(me?.role)) out.push("resetPassword");
   out.push("credit");
   out.push(u.blocked ? "unblock" : "block");
@@ -32,6 +37,8 @@ export function userRowActions(u, me) {
 const ITEMS = {
   approve: { label: "Approve HomeGenie…", icon: UserCheck, testid: "approve-hg" },
   edit: { label: "Edit profile", icon: Pencil, testid: "edit-user" },
+  suspend: { label: "Compliance suspension…", icon: PauseCircle, testid: "hg-suspend", tone: "text-danger focus:text-danger" },
+  reactivate: { label: "Reactivate after review…", icon: PlayCircle, testid: "hg-reactivate" },
   resetPassword: { label: "Reset password", icon: KeyRound, testid: "reset-pw" },
   credit: { label: "Credit ₹", icon: Wallet, testid: "credit-user", tone: "text-hg-gold" },
   block: { label: "Block", icon: Ban, testid: "block-toggle", tone: "text-hg-gold" },

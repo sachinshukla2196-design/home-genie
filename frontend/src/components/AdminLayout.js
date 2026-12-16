@@ -1,7 +1,7 @@
 import React, { useEffect } from "react";
 import { Link, useLocation, Outlet } from "react-router-dom";
 import { motion } from "framer-motion";
-import {
+import { BarChart3,
   LayoutDashboard, Users, Package, ShoppingCart, Banknote,
   FileBarChart, Settings, ScrollText, LogOut, ShieldCheck, Store, Handshake, Award, UserCheck, Inbox, UserCog, Briefcase, PackageCheck, Megaphone, Scale, BadgePercent, Gift, Coins,
 } from "lucide-react";
@@ -18,7 +18,8 @@ const NAV = [
   { to: "/admin/products", icon: Package, key: "nav.products" },
   { to: "/admin/orders", icon: ShoppingCart, key: "nav.orders" },
   { to: "/admin/activations", icon: UserCheck, key: "nav.activations", roles: ["admin", "super_admin"] },   // the server enforces this too
-  { to: "/admin/withdrawals", icon: Banknote, key: "nav.withdrawals" },
+  { to: "/admin/withdrawals", icon: Banknote, key: "nav.withdrawals", roles: ROLE_SETS.finance },   // Phase 5 need-to-know (server enforces)
+  { to: "/admin/finance/dashboard", icon: BarChart3, key: "nav.financeDashboard", roles: ROLE_SETS.finance },   // Phase 5: journal-based
   { to: "/admin/finance/reconciliation", icon: Scale, key: "nav.reconciliation", roles: ROLE_SETS.finance },   // the server enforces this too
   { to: "/admin/kyc", icon: ShieldCheck, key: "nav.kyc" },
   { to: "/admin/operations", icon: Briefcase, key: "nav.operations" },

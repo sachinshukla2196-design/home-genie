@@ -109,6 +109,12 @@ function Statements() {
         <Field label={t("vx.from")} htmlFor="st-from"><input id="st-from" type="date" value={range.from} onChange={(e) => setRange({ ...range, from: e.target.value })} className="h-10 rounded-lg bg-white/5 px-2 text-ink ring-1 ring-white/15" data-testid="st-from" /></Field>
         <Field label={t("vx.to")} htmlFor="st-to"><input id="st-to" type="date" value={range.to} onChange={(e) => setRange({ ...range, to: e.target.value })} className="h-10 rounded-lg bg-white/5 px-2 text-ink ring-1 ring-white/15" data-testid="st-to" /></Field>
         <Button className="hg-btn h-10 rounded-full" disabled={busy} onClick={() => run(() => downloadCsv("/vendor/finance/statement.csv", "vendor-statement.csv", { date_from: range.from || undefined, date_to: range.to || undefined }))} data-testid="st-download"><Download size={15} /> {t("vx.fin.downloadCsv")}</Button>
+        {["pdf", "xlsx"].map((f) => (
+          <Button key={f} variant="outline" className="h-10 rounded-full" disabled={busy} data-testid={`st-download-${f}`}
+            onClick={() => run(() => downloadCsv("/vendor/finance/statement/export", `vendor-statement.${f}`, { format: f, date_from: range.from || undefined, date_to: range.to || undefined }))}>
+            <Download size={15} /> {t(f === "pdf" ? "stmt.pdf" : "stmt.xlsx")}
+          </Button>
+        ))}
       </div>
     </SectionCard>
   );

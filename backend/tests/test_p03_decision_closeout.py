@@ -255,7 +255,9 @@ def test_d05_only_a_super_admin_changes_the_commission_return_window_and_only_wi
         assert _settings(c, who, return_window_days=w + 2, return_window_reason="Owner asked for it").status_code == 403, who
     assert _settings(c, "sup", return_window_days=w + 2).status_code == 400
     assert _stored_settings(c)["return_window_days"] == w and not _stored_settings(c).get("return_window_history")
-    assert _settings(c, "fin", return_window_days=w, cod_fee=11.0).status_code == 200        # unchanged window: no reason needed
+    # Phase 5 (instruction section 11) supersedes "accounts_admin keeps other money settings": only a super admin changes them
+    assert _settings(c, "fin", return_window_days=w, cod_fee=11.0).status_code == 403
+    assert _settings(c, "sup", return_window_days=w, cod_fee=11.0).status_code == 200        # unchanged window: no reason needed
     r = _settings(c, "sup", return_window_days=w + 2, return_window_reason="Owner approved a longer hold")
     assert r.status_code == 200 and r.json()["return_window_days"] == w + 2
     st = _stored_settings(c)
@@ -659,8 +661,9 @@ def test_review7_saving_other_settings_never_rewrites_the_return_window(c, monke
     async def stale_read():
         return dict(stale)                   # the finance admin's request read the settings before the super admin's change
     monkeypatch.setattr(admin_routes, "get_settings", stale_read)
-    assert _settings(c, "fin", return_window_days=w, cod_fee=12.0).status_code == 200
+    # Phase 5: a finance admin can no longer change cod_fee; she saves a non-money setting with the stale window in the form
+    assert _settings(c, "fin", return_window_days=w, company_phone="0201234567").status_code == 200
     monkeypatch.setattr(admin_routes, "get_settings", real)
     st = _stored_settings(c)
-    assert st["return_window_days"] == w + 4 and st["cod_fee"] == 12.0
+    assert st["return_window_days"] == w + 4 and st["company_phone"] == "0201234567"
     assert _settings(c, "sup", return_window_days=w, return_window_reason="Back to the previous hold").status_code == 200

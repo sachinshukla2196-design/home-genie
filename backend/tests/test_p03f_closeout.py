@@ -479,11 +479,11 @@ def test_a07_a_transient_refusal_leaves_the_approval_retryable(c, monkeypatch):
             raise HTTPException(status_code=503, detail="Protections not ready.")
         return {"message": "ok"}
     monkeypatch.setattr(financial_approvals, "_execute", flaky)
-    r = c.post(f"/api/admin/finance/approvals/{aid}/approve", headers=_hdr("fin2"), json={"note": "ok"})
+    r = c.post(f"/api/admin/finance/approvals/{aid}/approve", headers=_hdr("sup"), json={"note": "ok"})
     assert r.status_code == 503 and "still pending" in r.json()["detail"]
     a = _run(c, lambda: db.financial_approvals.find_one({"_id": aid}))
     assert a["status"] == "pending" and a["last_error"]["code"] == 503 and a["attempts"] == 1
-    assert c.post(f"/api/admin/finance/approvals/{aid}/approve", headers=_hdr("fin2"), json={"note": "ok"}).status_code == 200
+    assert c.post(f"/api/admin/finance/approvals/{aid}/approve", headers=_hdr("sup"), json={"note": "ok"}).status_code == 200
     assert _run(c, lambda: db.financial_approvals.find_one({"_id": aid}))["status"] == "approved"
     bid = new_id()
     _run(c, lambda: db.financial_approvals.insert_one({"_id": bid, "kind": "wallet_credit", "payload": {}, "maker_id": S["fin"]["id"],
@@ -492,7 +492,7 @@ def test_a07_a_transient_refusal_leaves_the_approval_retryable(c, monkeypatch):
     async def refused(a, checker, request):
         raise HTTPException(status_code=404, detail="Distributor not found.")
     monkeypatch.setattr(financial_approvals, "_execute", refused)
-    assert c.post(f"/api/admin/finance/approvals/{bid}/approve", headers=_hdr("fin2"), json={"note": "ok"}).status_code == 404
+    assert c.post(f"/api/admin/finance/approvals/{bid}/approve", headers=_hdr("sup"), json={"note": "ok"}).status_code == 404
     assert _run(c, lambda: db.financial_approvals.find_one({"_id": bid}))["status"] == "failed"   # a real refusal stays final
 
 
@@ -562,17 +562,17 @@ def test_audit3_a_wallet_credit_interrupted_after_its_ledger_row_is_finished_onc
     async def guard_not_ready(*a, **k):
         raise HTTPException(status_code=503, detail="Protections not ready.")
     monkeypatch.setattr(financial_ops, "move_wallet_once", guard_not_ready)
-    r = c.post(f"/api/admin/finance/approvals/{aid}/approve", headers=_hdr("fin2"), json={"note": "ok"})
+    r = c.post(f"/api/admin/finance/approvals/{aid}/approve", headers=_hdr("sup"), json={"note": "ok"})
     monkeypatch.setattr(financial_ops, "move_wallet_once", real_move)
     assert r.status_code == 503
     assert _run(c, lambda: db.wallet_transactions.find_one({"op_key": f"admin_credit:{rid}"}))          # the ledger row was written
     assert _run(c, lambda: db.financial_approvals.find_one({"_id": aid}))["status"] == "approving"     # partly applied: not pending
     assert c.post(f"/api/admin/finance/approvals/{aid}/reject", headers=_hdr("fin2"), json={"note": "Not needed"}).status_code == 409
     _run(c, lambda: db.financial_approvals.update_one({"_id": aid}, {"$set": {"decided_at": OLD}}))     # the claim went stale
-    assert c.post(f"/api/admin/finance/approvals/{aid}/approve", headers=_hdr("fin2"), json={"note": "ok"}).status_code == 200
+    assert c.post(f"/api/admin/finance/approvals/{aid}/approve", headers=_hdr("sup"), json={"note": "ok"}).status_code == 200
     w1 = _run(c, lambda: db.wallets.find_one({"user_id": cust["id"]}))
     assert w1["available_balance_paise"] - w0 == 12500 and w1["applied_ops"].count(f"admin_credit:{rid}") == 1
-    assert c.post(f"/api/admin/finance/approvals/{aid}/approve", headers=_hdr("fin2"), json={"note": "ok"}).status_code == 409
+    assert c.post(f"/api/admin/finance/approvals/{aid}/approve", headers=_hdr("sup"), json={"note": "ok"}).status_code == 409
     assert _run(c, lambda: db.wallets.find_one({"user_id": cust["id"]}))["available_balance_paise"] == w1["available_balance_paise"]
 
 

@@ -151,6 +151,8 @@ export default function AdminAgreements() {
                             {a.status === "draft" && canManage && (
                               a.created_by === user?.id
                                 ? <span className="text-xs text-muted2" data-testid={`aa-self-${a.version}`}>{t("aa.selfApprove")}</span>
+                                : user?.role !== "super_admin"     // Phase 5: commercial_terms.approve - a Super Admin alone approves
+                                ? <span className="text-xs text-muted2" data-testid={`aa-needs-super-${a.version}`}>{t("aa.needsSuper")}</span>
                                 : <Button size="sm" className="h-9 rounded-full" disabled={busy} onClick={() => approve(a)} data-testid={`aa-approve-${a.version}`}>{t("aa.approve")}</Button>
                             )}
                           </td>

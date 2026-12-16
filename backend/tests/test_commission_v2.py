@@ -1,10 +1,10 @@
 """Founder work order 2026-12-10 - commission model v2, "purchase winner" attribution, rewards redemption, vendor promotions.
 
-Commission v2 (orders placed through POST /api/orders carry commission_model "v2"):
-  * an ACTIVE HomeGenie's own eligible purchase -> 30 % direct-purchase benefit to THAT HomeGenie (never to a sponsor);
-  * a purchase through a HomeGenie's product link -> 10 % referral commission to the WINNING link HomeGenie;
+Updated for the owner decisions of 2026-12-15 (commission_model "v3"; the 30 % rules are in tests/test_hg_programme.py):
+  * a qualified HomeGenie's later own purchase -> nothing (the 30 % is for the first qualifying purchase only);
+  * a purchase through a HomeGenie's product link -> 10 % sharing commission to the WINNING link HomeGenie;
   * inviters / sponsors / teams earn 0 %; registration earns nothing;
-  * both rules are independent (an active HomeGenie buying through another HomeGenie's link: 30 % + 10 %);
+  * never both: an HG buying through another HG's link is a customer (only that HG's 10 %);
   * once per order under retries and concurrency; reversed by refunds; released by the release job.
 Attribution: link openings are recorded per account with their own 15 days; the FIRST PAID purchase through a valid link locks
 the winner (one per customer, also under concurrent payments); later links never replace it; failed / unpaid orders never decide
@@ -70,7 +70,10 @@ def c():
                 u = {"id": new_id(), "distributor_id": did, "full_name": f"{key} Person", "mobile": f"9100099{len(S):03d}",
                      "email": f"{key}@example.test", "password_hash": hash_password("Pass-1234x"), "role": role, "status": status,
                      "account_status": "active", "created_at": now_iso(), "updated_at": now_iso(),
-                     **({"sponsor_user_id": S[sponsor]["id"]} if sponsor else {})}
+                     **({"sponsor_user_id": S[sponsor]["id"]} if sponsor else {}),
+                     # owner decisions 2026-12-15: these HomeGenies are approved AND have made their qualifying purchase (benefit used)
+                     **({"hg_qualification": {"order_id": f"pre-{key}", "status": "confirmed", "kind": "first", "benefit": True}}
+                        if role == "distributor" and status == "green" else {})}
                 await db.users.insert_one(dict(u))
                 S[key] = u
             for vkey in ("vend", "vend2"):
@@ -183,26 +186,20 @@ def _earned_nothing(c, who):
 
 
 # ================================================================ commission model
-def test_an_active_homegenie_earns_30_percent_on_their_own_purchase_and_nobody_else_earns(c):
+def test_a_qualified_homegenies_later_own_purchase_earns_no_30_percent_and_nobody_else_earns(c):
+    # owner decisions 2026-12-15: the 30 % applies to the FIRST qualifying purchase only (tests/test_hg_programme.py covers it)
     o = _order(c, "hgA")
-    assert o["commission_model"] == "v2" and o["hg_benefit_at_order"] is True and o["seller_user_id"] is None
+    assert o["commission_model"] == "v3" and o["hg_personal_qualifying"] is False and o["seller_user_id"] is None
     _pay(c, o)
-    got = _by_type(c, o["id"])
-    assert set(got) == {"HG_PURCHASE_BENEFIT"}
-    b = got["HG_PURCHASE_BENEFIT"]
-    assert b["user_id"] == S["hgA"]["id"] and b["percent"] == 30.0 and b["amount_paise"] == 30000 and b["base_paise"] == BASE
-    assert b["status"] == "PENDING"
-    # hgA's inviter is an active HomeGenie and still earns nothing from hgA's purchase; no team record exists anywhere
+    assert _comms(c, o["id"]) == []
     assert _run(c, lambda: db.commissions.count_documents({"order_id": o["id"], "user_id": S["inviter"]["id"]})) == 0
     assert _run(c, lambda: db.commissions.count_documents({"type": "COMMISSION_TEAM"})) == 0
-    plan = _run(c, lambda: db.commission_plans.find_one({"_id": o["id"]}))
-    assert plan["model"] == "v2" and [i["type"] for i in plan["items"]] == ["HG_PURCHASE_BENEFIT"]
 
 
 def test_a_customer_buying_through_a_link_pays_10_percent_to_that_homegenie_only(c):
     tok = _tok(c, "hgA")
     o = _order(c, "cust1", tok)
-    assert o["seller_user_id"] == S["hgA"]["id"] and o["hg_benefit_at_order"] is False
+    assert o["seller_user_id"] == S["hgA"]["id"] and o["hg_personal_qualifying"] is False
     assert o["marketing"]["attribution_model"] == "purchase_winner" and o["marketing"]["basis"] == "candidate"
     _pay(c, o)
     got = _by_type(c, o["id"])
@@ -213,13 +210,13 @@ def test_a_customer_buying_through_a_link_pays_10_percent_to_that_homegenie_only
     assert _run(c, lambda: db.commissions.count_documents({"order_id": o["id"], "user_id": {"$in": [S["inviter"]["id"], S["cust1"]["id"]]}})) == 0
 
 
-def test_a_homegenie_buying_through_another_homegenies_link_gets_30_and_that_homegenie_gets_10(c):
+def test_a_homegenie_buying_through_another_homegenies_link_is_a_customer_only_that_homegenie_gets_10(c):
+    # owner decisions 2026-12-15: never 30 % and 10 % on one order; through another HG's link the buyer is a customer
     tok = _tok(c, "hgB")
     o = _order(c, "hgC", tok)
     _pay(c, o)
     got = _by_type(c, o["id"])
-    assert set(got) == {"HG_PURCHASE_BENEFIT", "HG_LINK_COMMISSION"}
-    assert got["HG_PURCHASE_BENEFIT"]["user_id"] == S["hgC"]["id"] and got["HG_PURCHASE_BENEFIT"]["amount_paise"] == 30000
+    assert set(got) == {"HG_LINK_COMMISSION"}
     assert got["HG_LINK_COMMISSION"]["user_id"] == S["hgB"]["id"] and got["HG_LINK_COMMISSION"]["amount_paise"] == 10000
     assert _run(c, lambda: db.commissions.count_documents({"order_id": o["id"], "user_id": S["inviter"]["id"]})) == 0
 
@@ -235,8 +232,8 @@ def test_registration_with_an_invitation_earns_the_inviter_nothing(c):
 
 
 def test_an_inactive_member_earns_no_benefit_and_activation_later_does_not_change_an_earlier_order(c):
-    o = _order(c, "red")
-    assert o["hg_benefit_at_order"] is False
+    o = _order(c, "red", pid=None)
+    assert o["hg_personal_qualifying"] is False
     _run(c, lambda: db.users.update_one({"id": S["red"]["id"]}, {"$set": {"status": "green"}}))    # activated before payment
     try:
         _pay(c, o)
@@ -248,8 +245,8 @@ def test_an_inactive_member_earns_no_benefit_and_activation_later_does_not_chang
 
 def test_the_client_cannot_choose_the_beneficiary_the_model_or_the_benefit(c):
     o = _order(c, "cust2", seller_user_id=S["hgB"]["id"], seller_distributor_id="HG910003", commission_model="v1",
-               hg_benefit_at_order=True, seller_ref="HG910003", share_link_code="abcdefghij")
-    assert o["seller_user_id"] is None and o["commission_model"] == "v2" and o["hg_benefit_at_order"] is False
+               hg_benefit_at_order=True, hg_personal_qualifying=True, seller_ref="HG910003", share_link_code="abcdefghij")
+    assert o["seller_user_id"] is None and o["commission_model"] == "v3" and o["hg_personal_qualifying"] is False
     _pay(c, o)
     assert _comms(c, o["id"]) == []
 
@@ -264,16 +261,16 @@ def test_retries_and_concurrent_distribution_credit_each_commission_once(c):
         return await asyncio.gather(*[distribute_sale_commissions(o, buyer) for _ in range(6)])
     _run(c, many)
     rows = _comms(c, o["id"])
-    assert sorted(r["type"] for r in rows) == ["HG_LINK_COMMISSION", "HG_PURCHASE_BENEFIT"]
+    assert sorted(r["type"] for r in rows) == ["HG_LINK_COMMISSION"]
     keys = [f"dist:{o['id']}:{t}" for t in ("HG_LINK_COMMISSION", "HG_PURCHASE_BENEFIT")]
-    assert _run(c, lambda: db.wallet_transactions.count_documents({"op_key": {"$in": keys}})) == 2
+    assert _run(c, lambda: db.wallet_transactions.count_documents({"op_key": {"$in": keys}})) == 1
 
 
-def test_a_full_refund_reverses_both_v2_commissions_and_the_release_job_pays_only_what_stands(c):
+def test_a_full_refund_reverses_the_commission_and_the_release_job_pays_only_what_stands(c):
     tok = _tok(c, "hgB")
     o = _pay(c, _order(c, "hgC", tok))
     r = _run(c, lambda: shop_routes.reverse_order_financials(o["id"], reference="RF-V2-1"))
-    assert r["reversed"] == 2
+    assert r["reversed"] == 1
     got = _by_type(c, o["id"])
     assert all(x["status"] == "REVERSED" for x in got.values())
     # a second order is delivered long ago and released by the job
@@ -565,8 +562,9 @@ def test_the_points_summary_shows_points_by_state_and_kind_never_money(c):
     assert [h for h in s["history"] if h["type"] == "REWARD_REDEMPTION" and h["status"] == "PAID"][0]["points"] == 200
     assert not any(k.endswith("_paise") or k.endswith("_rupees") for k in s)          # points only, never money
     assert c.get("/api/points/summary", headers=_hdr("cust13")).status_code == 403    # customers have no points
-    # the earned figures match the commission statement exactly (hgC: a refunded order and a released one)
-    s, st = c.get("/api/points/summary", headers=_hdr("hgC")).json(), c.get("/api/commissions/statement", headers=_hdr("hgC")).json()
+    # the earned figures match the commission statement exactly (hgB: hgC's orders through hgB's link - one refunded, one released)
+    s, st = c.get("/api/points/summary", headers=_hdr("hgB")).json(), c.get("/api/commissions/statement", headers=_hdr("hgB")).json()
     assert (s["pending"], s["released"], s["reversed"]) == (st["pending_paise"] // 100, st["released_paise"] // 100, st["reversed_paise"] // 100)
-    assert s["by_kind"]["purchase_benefit"]["reversed"] > 0 and s["by_kind"]["purchase_benefit"]["released"] > 0
+    assert s["by_kind"]["referral"]["reversed"] > 0 and s["by_kind"]["referral"]["released"] > 0
+    assert s["by_kind"]["purchase_benefit"] == {"pending": 0, "released": 0, "reversed": 0}     # already qualified: no further 30 %
     assert s["by_kind"]["earlier_rules"] == {"pending": 0, "released": 0, "reversed": 0}

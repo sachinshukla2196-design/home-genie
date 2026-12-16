@@ -216,8 +216,12 @@ def test_registration_report_has_only_the_listed_fields(c):
 
 def test_no_report_or_export_leaks_credentials_or_aadhaar(c):
     from admin_routes import REPORTS
+    from admin_routes import FINANCE_REPORTS
     for name, (_, _, fields) in REPORTS.items():
         r = c.get(f"/api/admin/reports/{name}", headers=_hdr("sup"))
+        if name in FINANCE_REPORTS:          # Phase 5 need-to-know: money reports are finance-only; checked as the super admin
+            assert r.status_code == 403
+            r = c.get(f"/api/admin/reports/{name}", headers=_hdr("super"))
         assert r.status_code == 200
         _assert_clean(r.json(), name)
         assert all(set(row) <= set(fields) for row in r.json()["rows"])

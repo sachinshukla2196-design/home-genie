@@ -21,6 +21,8 @@ async def seed_world(S: dict, prefix: str):
         u = {"id": new_id(), "distributor_id": did, "full_name": key, "mobile": "92" + new_id()[:8].replace("-", "2"), "email": None,
              "password_hash": hash_password("Pass-1234x"), "role": role, "status": "green", "account_status": "active",
              "created_at": now_iso(), "updated_at": now_iso()}
+        if u["role"] == "distributor" and u["status"] == "green":   # an established HG (qualifying purchase done)
+            u["hg_qualification"] = {"order_id": "pre-existing", "status": "confirmed", "kind": "first", "benefit": True}
         await db.users.insert_one(dict(u))
         S[key] = u
     await user("cust", "distributor", prefix + "CUST")
@@ -90,9 +92,10 @@ class World:
         return sorted((r["type"], r["user_id"]) for r in self.comms(oid))
 
     def one_each(self, oid, buyer="cust"):
-        """Commission model v2 for an order by an ACTIVE HomeGenie through the seller's link: the buyer's 30 % direct-purchase
-        benefit and the link owner's 10 % referral commission - exactly one row of each, never a duplicate, never anyone else."""
-        return self.kinds(oid) == sorted([("HG_LINK_COMMISSION", self.S["seller"]["id"]), ("HG_PURCHASE_BENEFIT", self.S[buyer]["id"])])
+        """Commission model v3 (owner decisions 2026-12-15) for an order by a qualified HomeGenie through the seller's link: the
+        buyer is a customer there, so only the link owner's 10 % - exactly one row, never a duplicate, never anyone else, and
+        never 30 % and 10 % on one order (`buyer` is kept for callers)."""
+        return self.kinds(oid) == [("HG_LINK_COMMISSION", self.S["seller"]["id"])]
 
     def plan(self, oid):
         return self.run(lambda: db.commission_plans.find_one({"_id": oid}))

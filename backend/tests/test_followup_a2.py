@@ -49,6 +49,8 @@ def c():
                 u = {"id": new_id(), "distributor_id": did, "full_name": did, "mobile": mobile, "email": None,
                      "password_hash": hash_password("Pass-1234x"), "role": role, "status": "green",
                      "account_status": "active", "created_at": now_iso(), "updated_at": now_iso()}
+                if u.get("role") == "distributor" and u.get("status") == "green":   # an established HG (qualifying purchase done)
+                    u["hg_qualification"] = {"order_id": "pre-existing", "status": "confirmed", "kind": "first", "benefit": True}
                 await db.users.insert_one(dict(u))
                 return u
 

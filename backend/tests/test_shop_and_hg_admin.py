@@ -117,6 +117,19 @@ def test_an_exact_sku_or_variant_sku_finds_only_that_product(c):
     assert ids == ["a3"] and body["match"] == "sku"
 
 
+def test_a_code_that_is_not_on_sale_is_not_split_into_words(c):
+    # Work order 2026-12-15: "SAREE-99" (or the SKU of a paused product) used to be word-searched as "saree" + "99" and list every
+    # saree. A code-shaped query is matched as text only, so it finds nothing; a hidden product's SKU finds nothing either.
+    ids, body = _ids(c, q="SAREE-99")
+    assert ids == [] and body["match"] == "contains"
+    ids, _ = _ids(c, q="A5-01")                                            # the SKU of the product that is not on sale
+    assert ids == []
+    ids, body = _ids(c, q="A3-0")                                          # a partial code still lists that range
+    assert ids == ["a3"] and body["match"] == "contains"
+    ids, body = _ids(c, q="saree")                                         # plain words are unaffected
+    assert set(ids) == {"a1", "a2"} and body["match"] == "words"
+
+
 def test_search_input_is_treated_as_text_not_as_a_pattern(c):
     for q in (".*", "a.*", "(", "$where"):
         r = c.get("/api/catalog/search", params={"q": q})

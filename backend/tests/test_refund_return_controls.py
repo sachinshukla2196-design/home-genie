@@ -47,6 +47,8 @@ def c():
                 u = {"id": new_id(), "distributor_id": did, "full_name": key, "mobile": "94" + new_id()[:8].replace("-", "4"), "email": None,
                      "password_hash": hash_password("Pass-1234x"), "role": role, "status": "green", "account_status": "active",
                      "created_at": now_iso(), "updated_at": now_iso()}
+                if u["role"] == "distributor" and u["status"] == "green":   # an established HG (qualifying purchase done)
+                    u["hg_qualification"] = {"order_id": "pre-existing", "status": "confirmed", "kind": "first", "benefit": True}
                 await db.users.insert_one(dict(u))
                 S[key] = u
             await user("cust", "distributor", "RRCUST")
@@ -134,10 +136,10 @@ def _open_case(c, amount_paise=None):
 
 
 def _clawbacks(c, oid):
-    """Reversal records per commission row, by type. Model v2: the buyer (an active HomeGenie) has a 30 % direct-purchase benefit
-    and the link owner a 10 % referral commission - one refund must reduce EACH exactly once, i.e. [1, 1]."""
+    """Reversal records per commission row, by type. Model v3 (owner decisions 2026-12-15): through the seller's link the buyer
+    is a customer, so the only row is the link owner's 10 % - one refund must reduce it exactly once, i.e. [1]."""
     rows = sorted(_comms(c, oid), key=lambda x: x["type"])
-    assert [(x["type"], x["user_id"]) for x in rows] == [("HG_LINK_COMMISSION", S["seller"]["id"]), ("HG_PURCHASE_BENEFIT", S["cust"]["id"])]
+    assert [(x["type"], x["user_id"]) for x in rows] == [("HG_LINK_COMMISSION", S["seller"]["id"])]
     return [len(x.get("reversal_records", [])) for x in rows]
 
 
@@ -153,7 +155,7 @@ def test_d1_two_finance_users_confirming_with_different_references_refund_once(c
     [t.join() for t in ts]
     assert sorted(out) == [200, 409], out
     assert _events(c, o["id"]) == 1 and _get(c, o["id"])["refunded_paise"] == 30000
-    assert _clawbacks(c, o["id"]) == [1, 1] and _wallet_ok(c)
+    assert _clawbacks(c, o["id"]) == [1] and _wallet_ok(c)
     assert _run(c, lambda: db.refund_cases.find_one({"id": case["id"]}))["status"] == "confirmed"
 
 
@@ -188,7 +190,7 @@ def test_d1_a_crash_after_the_money_moved_finishes_with_the_same_reference_and_c
     assert _act(c, "fin", case["id"], "fail", note="Bank transfer bounced").status_code == 409          # the money is recorded
     assert _act(c, "fin", case["id"], "confirm", **_confirm_body("UTR-NEW-" + o["id"][:6])).status_code == 409
     assert _act(c, "fin", case["id"], "confirm", **_confirm_body(ref)).status_code == 200
-    assert _events(c, o["id"]) == 1 and _get(c, o["id"])["refunded_paise"] == 10000 and _clawbacks(c, o["id"]) == [1, 1] and _wallet_ok(c)
+    assert _events(c, o["id"]) == 1 and _get(c, o["id"])["refunded_paise"] == 10000 and _clawbacks(c, o["id"]) == [1] and _wallet_ok(c)
 
 
 def test_d1_a_claim_whose_money_never_moved_can_be_failed_and_retried(c):
@@ -371,8 +373,8 @@ def test_g2_a_partial_rejection_refunds_only_that_vendors_lines_and_holds_commis
     got = _get(c, o["id"])
     assert got["payment_status"] == "partially_refunded" and got["refunded_paise"] == 100000
     cm = _comms(c, o["id"])[0]
-    # refund 1,000 of a 2,000 order (GST-inclusive): half the commission, an odd paisa rounding half-up
-    assert abs(cm["reversed_paise"] - cm["amount_paise"] * 100000 / 200000) <= 0.5 and cm["status"] == "PARTIALLY_REVERSED"
+    # owner decision 2026-12-15: ANY partial refund reverses the whole order's 10 % (refund 1,000 of a 2,000 order -> all of it)
+    assert cm["type"] == "HG_LINK_COMMISSION" and cm["reversed_paise"] == cm["amount_paise"] and cm["status"] == "REVERSED"
     assert _ledger(c, o["id"], "REFUND") == [] and _wallet_ok(c)              # vendor A's sale was already reversed; B untouched
 
 
@@ -397,7 +399,7 @@ def test_g2_concurrent_rejections_open_one_case(c):
     assert len(_cases(c, o["id"])) == 1 and len(_ledger(c, o["id"], "SALE_REVERSAL")) == 1
 
 
-def test_g2_an_already_released_commission_is_clawed_back_proportionally(c):
+def test_g2_an_already_released_commission_is_clawed_back_in_full_on_a_partial_return(c):
     pa, pb = _product(c, "va", 1000), _product(c, "vb", 1000)
     o = _paid_order(c, [(pa, 1), (pb, 1)])
     _run(c, lambda: db.commissions.update_many({"order_id": o["id"]}, {"$set": {"created_at": OLD}}))
@@ -420,8 +422,8 @@ def test_g2_an_already_released_commission_is_clawed_back_proportionally(c):
     _act(c, "adm", case["id"], "initiate")
     assert _act(c, "sup", case["id"], "confirm", **_confirm_body("UTR-G2R-" + o["id"][:6])).status_code == 200
     cm = _comms(c, o["id"])[0]
-    half = cm["amount_paise"] / 2                                              # proportional; an odd paisa rounds half-up
-    assert abs(cm["reversed_paise"] - half) <= 0.5 and len(cm["reversal_records"]) == 1 and _wallet_ok(c)
+    # owner decision 2026-12-15: any partial refund reverses the whole order's 10 %, also after it was released
+    assert cm["reversed_paise"] == cm["amount_paise"] and len(cm["reversal_records"]) == 1 and _wallet_ok(c)
 
 
 def test_g2_an_unpaid_cod_rejection_opens_no_refund_case(c):

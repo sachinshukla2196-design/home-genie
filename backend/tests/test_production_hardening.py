@@ -347,7 +347,7 @@ class TestWithdrawal:
 
         # Reject -> returns to available
         rj = requests.put(f"{API}/admin/withdrawals/{wd_id}", headers=admin_h,
-                         json={"action": "reject", "note": "test"}, timeout=15)
+                         json={"action": "reject", "note": "test rejection reason"}, timeout=15)
         assert rj.status_code == 200, rj.text
         w2 = requests.get(f"{API}/wallet", headers={"Authorization": f"Bearer {sponsor_tok}"}, timeout=15).json()
         assert abs(float(w2["available_balance"]) - avail0) < 0.01

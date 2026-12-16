@@ -265,7 +265,8 @@ def _ledger_flows(c):
             review = c.put(f"/api/admin/withdrawals/{wd_id}", json={"action": action, "payout_reference": "UTR-LEDGER-" + wd_id[:8]},
                            headers=_h(S["finance"]["id"]))
         else:
-            review = c.put(f"/api/admin/withdrawals/{wd_id}", json={"action": action}, headers=_h(S["admin"]["id"]))
+            review = c.put(f"/api/admin/withdrawals/{wd_id}", json={"action": action, "note": "Rejected in the test (reason)"},
+                           headers=_h(S["admin"]["id"]))      # Phase 5: a rejection reason is mandatory
         assert review.status_code == 200, review.text
 
 

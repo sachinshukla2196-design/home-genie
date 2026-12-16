@@ -212,6 +212,12 @@ async def request_withdrawal(body: WithdrawBody, request: Request, user: dict = 
     import withdrawal_intents as wi
     if user.get("role") != "distributor" or user.get("status") != "green":
         raise HTTPException(status_code=403, detail="Your HomeGenie selling role must be approved before you can withdraw points.")
+    from hg_programme import money_out_block
+    blocked = money_out_block(user)
+    if blocked:
+        # owner decisions 2026-12-15 (purchase-related) and instruction section 8 (compliance): a suspended HG keeps her earnings
+        # recorded and visible but cannot withdraw; when both suspensions apply, both must be cleared
+        raise HTTPException(status_code=403, detail=blocked)
     settings = await get_settings()
     if not settings.get("points_withdrawal_enabled", True):
         raise HTTPException(status_code=400, detail="Point withdrawal is not enabled yet.")
@@ -403,3 +409,52 @@ async def dashboard(user: dict = Depends(get_current_user)):
         "notifications": notif,
         "income_series": series,
     }
+
+
+# ------------------------------------------------------------------------------------------------ Phase 5: HomeGenie statement files
+WALLET_LABELS = {
+    ("HG_LINK_COMMISSION", "PENDING"): "10% sharing commission (pending)", ("HG_PURCHASE_BENEFIT", "PENDING"): "30% personal purchase benefit (pending)",
+    ("POINTS_RELEASED", "INFO"): "Earnings released (now available)", ("COMMISSION_CLAWBACK", "INFO"): "Pending earnings reversed (refund)",
+    ("COMMISSION_CLAWBACK", "CLAWBACK"): "Released earnings reversed (refund)", ("MANUAL_ADMIN_CREDIT", "CREDITED"): "Credit (approved)",
+    ("WITHDRAWAL", "HELD"): "Withdrawal requested (amount held)", ("WITHDRAWAL", "PAID"): "Withdrawal paid",
+    ("WITHDRAWAL", "REJECTED"): "Withdrawal rejected (amount returned)", ("WITHDRAWAL", "FAILED"): "Withdrawal payout failed (amount returned)",
+    ("REWARD_REDEMPTION", "HELD"): "Reward redemption (points held)", ("REWARD_REDEMPTION", "PAID"): "Reward redeemed",
+    ("REWARD_REDEMPTION", "REJECTED"): "Reward redemption cancelled (points returned)",
+}
+STATEMENT_ROWS_MAX = 20000
+
+
+@router.get("/wallet/statement/export")
+async def my_statement_file(request: Request, format: str = "pdf", date_from: Optional[str] = None, date_to: Optional[str] = None,
+                            user: dict = Depends(get_current_user)):
+    """Instruction section 9: the HomeGenie's own statement (commissions, benefits, reversals, withdrawals) as PDF or Excel with a
+    date filter. Always the signed-in member only; suspended members can still download it (they can view, not withdraw)."""
+    from exports import audit_export, check_size, date_bounds, new_export_id
+    from statement_files import file_response, rupees
+    if user.get("role") != "distributor":
+        raise HTTPException(status_code=403, detail="Statements are for HomeGenie accounts.")
+    if format not in ("pdf", "xlsx"):
+        raise HTTPException(status_code=400, detail="format must be pdf or xlsx")
+    eid = new_export_id()
+    ctx = {"date_from": date_from, "date_to": date_to, "scope": f"member:{user['id']}"}
+    dr = date_bounds(date_from, date_to)
+    q = {"user_id": user["id"], **({"created_at": dr} if dr else {})}
+    await check_size(user, request, "hg_statement", eid, await db.wallet_transactions.count_documents(q), STATEMENT_ROWS_MAX, **ctx)
+    rows = await db.wallet_transactions.find(q, {"_id": 0}).sort("created_at", 1).to_list(STATEMENT_ROWS_MAX)
+    out = []
+    for r in rows:
+        label = WALLET_LABELS.get((r.get("type"), r.get("status")))
+        if not label and r.get("status") == "PENDING":
+            label = "Commission (pending, earlier rules)"
+        p = paise_of(r, "amount_paise", "amount")
+        out.append([(r.get("created_at") or "")[:10], label or f"{r.get('type')} {r.get('status')}", r.get("description", ""),
+                    rupees(p if r.get("direction") == "credit" else -p)])
+    w = await get_or_create_wallet(user["id"])
+    await audit_export(user, request, "hg_statement", eid, rows=len(rows), **ctx)
+    meta = [("HomeGenie", f"{user.get('full_name', '')} ({user.get('distributor_id', '')})"),
+            ("Period", f"{date_from or 'start'} to {date_to or 'today'}"),
+            ("Available now", rupees(paise_of(w, "available_balance_paise", "available_balance"))),
+            ("Pending / held now", rupees(paise_of(w, "pending_balance_paise", "pending_balance"))),
+            ("Withdrawn to date", rupees(paise_of(w, "total_withdrawn_paise", "total_withdrawn")))]
+    return file_response(format, "HomeGenie earnings statement", meta, ["Date", "Entry", "Details", "Amount (INR)"], out,
+                         "homegenie-statement", eid)

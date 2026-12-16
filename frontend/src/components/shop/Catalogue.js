@@ -97,6 +97,7 @@ export function Catalogue({ base }) {
   const [drawer, setDrawer] = useState(false);
   const [added, setAdded] = useState(null);
   const [price, setPrice] = useState({ min: st.min, max: st.max });
+  const [retry, setRetry] = useState(0);              // bumped by "Try again" after a failed load
   const first = useRef(true);
   const sort = st.sort || (st.q ? "relevance" : "featured");
 
@@ -107,7 +108,8 @@ export function Catalogue({ base }) {
     setSp(n, { replace: !keepPage });
   };
 
-  useEffect(() => { API.get("/catalog/tree").then(({ data }) => setTree(data)).catch(() => setTree({ categories: [], total: 0 })); }, []);
+  // A failed request is shown as an error with a retry, never as an empty catalogue (owner work order 2026-12-15).
+  useEffect(() => { API.get("/catalog/tree").then(({ data }) => setTree(data)).catch(() => setTree({ categories: [], total: null, error: true })); }, [retry]);
   useEffect(() => { setQ(st.q); }, [st.q]);
   useEffect(() => { setPrice({ min: st.min, max: st.max }); }, [st.min, st.max]);
   useEffect(() => { if (st.category) setOpen((o) => ({ ...o, [st.category]: true })); }, [st.category]);
@@ -137,8 +139,8 @@ export function Catalogue({ base }) {
     st.brands.forEach((b) => params.push(["brand", b]));
     Object.entries(st.attrs).forEach(([k, vs]) => vs.forEach((v) => params.push([`attr.${k}`, v])));
     const qs = new URLSearchParams(params.map(([k, v]) => [k, String(v)])).toString();
-    API.get(`/catalog/search?${qs}`).then(({ data }) => setRes(data)).catch(() => setRes({ items: [], total: 0, pages: 1 }));
-  }, [sp]); // eslint-disable-line react-hooks/exhaustive-deps
+    API.get(`/catalog/search?${qs}`).then(({ data }) => setRes(data)).catch(() => setRes({ items: [], total: null, pages: 1, error: true }));
+  }, [sp, retry]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const setCategory = (c, s = "") => update((n) => { n.delete("sub"); [...n.keys()].filter((k) => k.startsWith("attr.")).forEach((k) => n.delete(k)); n.delete("brand");
     if (c) n.set("category", c); else n.delete("category"); if (s) n.set("sub", s); });
@@ -162,7 +164,7 @@ export function Catalogue({ base }) {
   Object.entries(st.attrs).forEach(([k, vs]) => vs.forEach((v) => chips.push({ k: `${k}${v}`, label: `${t(`shop.f.${k}`)}: ${v}`, rm: () => toggleMulti(`attr.${k}`, v) })));
 
   const total = res ? res.total : null;
-  const countText = total === 1 ? t("shop.count1") : t("shop.count", { n: total ?? "…" });
+  const countText = res?.error ? "" : total === 1 ? t("shop.count1") : t("shop.count", { n: total ?? "…" });
 
   const panel = (
     <div className="text-sm" data-testid="shop-sidebar">
@@ -173,6 +175,7 @@ export function Catalogue({ base }) {
           <span>{t("shop.allProducts")}</span>{tree && <span className="text-xs opacity-75">{tree.total}</span>}
         </button>
         {!tree && [...Array(4)].map((_, i) => <Skeleton key={i} className="mt-1.5 h-8 rounded-lg" />)}
+        {tree?.error && <p className="mt-2 px-2.5 text-xs text-[#A8562F]" role="status" data-testid="tree-error">{t("shop.loadError")}</p>}
         <ul className="mt-1 space-y-0.5">
           {(tree?.categories || []).map((c) => {
             const on = st.category === c.category;
@@ -295,10 +298,16 @@ export function Catalogue({ base }) {
 
         {!res ? (
           <div className="grid grid-cols-2 gap-3 sm:gap-5 md:grid-cols-3 2xl:grid-cols-4">{[...Array(8)].map((_, i) => <Skeleton key={i} className="h-80 rounded-3xl" />)}</div>
+        ) : res.error ? (
+          <div className="hg-card p-10 text-center" role="alert" data-testid="products-error">
+            <div className="font-display text-lg font-semibold text-ink">{t("shop.loadError")}</div>
+            <p className="mt-1 text-sm text-muted2">{t("shop.loadErrorHint")}</p>
+            <button type="button" onClick={() => setRetry((n) => n + 1)} className="hg-btn mt-4 h-10 rounded-full px-5 text-sm font-semibold" data-testid="products-retry">{t("shop.retry")}</button>
+          </div>
         ) : res.items.length === 0 ? (
           <div className="hg-card p-10 text-center" data-testid="products-empty">
-            <div className="font-display text-lg font-semibold text-ink">{t("shop.noResults")}</div>
-            <p className="mt-1 text-sm text-muted2">{t("shop.noResultsHint")}</p>
+            <div className="font-display text-lg font-semibold text-ink">{t(chips.length ? "shop.noResults" : "shop.noneOnSale")}</div>
+            <p className="mt-1 text-sm text-muted2">{t(chips.length ? "shop.noResultsHint" : "shop.noneOnSaleHint")}</p>
             {chips.length > 0 && <button type="button" onClick={clearAll} className="hg-btn mt-4 h-10 rounded-full px-5 text-sm font-semibold">{t("shop.clearAll")}</button>}
           </div>
         ) : (

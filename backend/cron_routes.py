@@ -33,6 +33,19 @@ async def _run_release(run_id: str):
     try:
         # Programme 01 (B-005): bounded run (Vercel functions stop at 60 s); the next run resumes from the checkpoint
         result = await release_due_points(max_seconds=RUN_BUDGET_SECONDS)
+        try:                                   # owner decisions 2026-12-15: qualifying purchases past their return window
+            from hg_programme import confirm_due_qualifications
+            result["qualifications"] = await confirm_due_qualifications()
+        except Exception as e:  # pragma: no cover - defensive: never hides the release result
+            log.exception("qualification confirmation failed")
+            result["qualifications"] = {"error": str(e)}
+        try:                                    # Phase 5: post the day's money records to the central journal (idempotent)
+            from journal import sync as journal_sync
+            j = await journal_sync()
+            result["journal"] = {k: j[k] for k in ("posted", "already")} | {"errors": len(j["errors"])}
+        except Exception as e:  # pragma: no cover - defensive: never hides the release result
+            log.exception("journal sync failed")
+            result["journal"] = {"error": str(e)}
         await db.cron_runs.update_one({"run_id": run_id},
                                       {"$set": {"status": "done", "result": result, "finished_at": now_iso()}})
     except Exception as e:  # pragma: no cover - defensive

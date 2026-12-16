@@ -68,6 +68,8 @@ def c():
                 u = {"id": new_id(), "distributor_id": did, "full_name": f"{key} Person", "mobile": f"91000880{len(S):02d}",
                      "email": f"{key}@example.test", "password_hash": hash_password("Pass-1234x"), "role": role, "status": status,
                      "account_status": "active", "created_at": now_iso(), "updated_at": now_iso()}
+                if u.get("role") == "distributor" and u.get("status") == "green":   # an established HG (qualifying purchase done)
+                    u["hg_qualification"] = {"order_id": "pre-existing", "status": "confirmed", "kind": "first", "benefit": True}
                 await db.users.insert_one(dict(u))
                 S[key] = u
             for key, cat, price in (("pA", "Sarees", 1050.0), ("pB", "Household Essentials", 210.0), ("pC", "Sarees", 525.0)):

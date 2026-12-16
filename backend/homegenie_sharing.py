@@ -172,11 +172,11 @@ async def catalogue(q: Optional[str] = None, category: Optional[str] = None, pag
                 for d in await db.marketing_demo_products.find({}, {"_id": 0}).to_list(12)]
     return {"items": items or demo, "total": total, "page": page, "size": size, "demo": bool(demo and not items),
             "can_share": _eligible(user), "referral_pct": pct, "direct_pct": pct,
-            "earning_note": f"Estimate: {pct:g}% referral commission on the price before GST, credited as pending only when a customer "
-                            "pays for an order that counts for you (their first paid purchase through your link makes you their "
-                            f"HomeGenie; each link counts for {ATTRIBUTION_WINDOW.days} days from when it is opened), released after "
-                            "delivery and the return window, and reversed if the order is refunded. Buying for yourself is your "
-                            "direct-purchase benefit, not a referral."}
+            "earning_note": f"Estimate: {pct:g}% sharing commission on the whole order's product value excluding GST and delivery, "
+                            "credited as pending only when a customer pays for an order that counts for you (each link counts for "
+                            f"{ATTRIBUTION_WINDOW.days} days from when it is opened; the most recently opened link before the customer's "
+                            "first paid purchase wins and keeps the customer), released after delivery and the return window, and "
+                            "reversed in full if the order is refunded, fully or partly. Your own purchases never earn it."}
 
 
 # ----------------------------------------------------------------------------------------------------------------- links
@@ -196,8 +196,8 @@ async def create_link(body: LinkIn, request: Request, user: dict = Depends(get_c
     if user.get("role") != "distributor":
         raise HTTPException(status_code=403, detail="The product-sharing panel is for HomeGenies.")
     if not _eligible(user):
-        raise HTTPException(status_code=403, detail="Your HomeGenie account must be active before your links can earn. "
-                                                    "You can still browse the products.")
+        raise HTTPException(status_code=403, detail="Product sharing opens after your application is approved and your qualifying "
+                                                    "purchase (at least Rs 2,500 excluding GST) is paid. You can still browse the products.")
     await rate_limit("hg_link_user", user["id"])
     from money_guard import ensure as _guard
     await _guard("attribution")

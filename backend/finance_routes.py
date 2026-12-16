@@ -214,7 +214,8 @@ async def admin_set_policy(body: PolicyIn, request: Request, admin: dict = Depen
 
 # ================================================================== admin: ledger, adjustments
 @router.get("/admin/finance/vendors")
-async def admin_vendor_balances(page: int = 1, page_size: int = 25, admin: dict = Depends(require_admin)):
+async def admin_vendor_balances(page: int = 1, page_size: int = 25, admin: dict = Depends(require_finance)):
+    # Phase 5 need-to-know (instruction section 12): vendor balances, ledgers and settlements are finance data
     page, page_size = clamp_page(page, page_size)
     total = await db.vendors.count_documents({"status": {"$in": ["approved", "suspended"]}})
     vs = await db.vendors.find({"status": {"$in": ["approved", "suspended"]}}, {"_id": 0, "id": 1, "business_name": 1, "vendor_code": 1, "status": 1}) \
@@ -223,7 +224,8 @@ async def admin_vendor_balances(page: int = 1, page_size: int = 25, admin: dict 
 
 
 @router.get("/admin/finance/vendors/{vendor_id}/ledger")
-async def admin_vendor_ledger(vendor_id: str, page: int = 1, page_size: int = 25, admin: dict = Depends(require_admin)):
+async def admin_vendor_ledger(vendor_id: str, page: int = 1, page_size: int = 25, admin: dict = Depends(require_finance)):
+    # Phase 5 need-to-know (instruction section 12): vendor balances, ledgers and settlements are finance data
     page, page_size = clamp_page(page, page_size)
     q = {"vendor_id": vendor_id}
     total = await db.vendor_ledger.count_documents(q)
@@ -236,6 +238,7 @@ class AdjustmentIn(BaseModel):
     reason: str = Field(min_length=5, max_length=300)
     idempotency_key: Optional[str] = Field(default=None, max_length=80)
     reverses: Optional[str] = None                  # ledger entry id this corrects, if any
+    evidence: Optional[str] = Field(default=None, max_length=500)   # Phase 5: supporting evidence, mandatory on request
 
 
 @router.post("/admin/finance/vendors/{vendor_id}/adjustments")
@@ -245,13 +248,15 @@ async def admin_adjustment(vendor_id: str, body: AdjustmentIn, request: Request,
         raise HTTPException(status_code=404, detail="Vendor not found.")
     if to_paise(body.amount) == 0:
         raise HTTPException(status_code=400, detail="Adjustment amount cannot be zero.")
+    if len((body.evidence or "").strip()) < 3:
+        raise HTTPException(status_code=422, detail="Add the supporting evidence (document, ticket or order reference, 3-500 characters).")
     if body.reverses and not await db.vendor_ledger.find_one({"id": body.reverses, "vendor_id": vendor_id}, {"_id": 1}):
         raise HTTPException(status_code=404, detail="The entry to reverse was not found for this vendor.")
     from financial_approvals import submit
     key = body.idempotency_key or new_id()
     payload = {**body.model_dump(), "idempotency_key": key, "vendor_id": vendor_id}
     return await submit("vendor_adjustment", f"{vendor_id}:{key}", payload, admin, body.reason, request,
-                        summary={"vendor_id": vendor_id, "amount": body.amount})
+                        summary={"vendor_id": vendor_id, "amount": body.amount}, evidence=body.evidence.strip())
 
 
 async def apply_vendor_adjustment(vendor_id: str, body: AdjustmentIn, request: Optional[Request], admin: dict):
@@ -457,7 +462,8 @@ async def reconcile_settlements(dry_run: bool = False, max_seconds: Optional[flo
 
 
 @router.get("/admin/finance/settlements")
-async def admin_settlements(status: Optional[str] = None, page: int = 1, page_size: int = 25, admin: dict = Depends(require_admin)):
+async def admin_settlements(status: Optional[str] = None, page: int = 1, page_size: int = 25, admin: dict = Depends(require_finance)):
+    # Phase 5 need-to-know (instruction section 12): vendor balances, ledgers and settlements are finance data
     page, page_size = clamp_page(page, page_size)
     q = {"status": status} if status in SETTLE_FLOW else {}
     total = await db.settlements.count_documents(q)
@@ -766,3 +772,136 @@ async def list_cod_discrepancies(page: int = 1, page_size: int = 25, admin: dict
     rows = await db.orders.find(q, {"_id": 0, "id": 1, "order_number": 1, "total": 1, "total_paise": 1, "cod_discrepancy": 1, "user_id": 1, "created_at": 1}) \
         .sort("created_at", 1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     return {"items": [_money_view(r) for r in rows], **page_meta(total, page, page_size)}
+
+
+# ------------------------------------------------------------------------------------------------ Phase 5: central journal
+# Instruction section 12: one double-entry journal; every report reconciles to it. Finance roles only (need-to-know).
+@router.post("/admin/finance/journal/sync")
+async def journal_sync(request: Request, admin: dict = Depends(require_finance)):
+    import journal
+    out = await journal.sync()
+    await log_audit(admin, "journal_synced", "journal", "journal", new_value={k: out[k] for k in ("posted", "already")}, request=request)
+    return out
+
+
+@router.get("/admin/finance/journal/trial-balance")
+async def journal_trial_balance(date_from: Optional[str] = None, date_to: Optional[str] = None, admin: dict = Depends(require_finance)):
+    import journal
+    for d in (date_from, date_to):
+        if d and not _is_day(d):
+            raise HTTPException(status_code=422, detail="Dates must be YYYY-MM-DD.")
+    return await journal.trial_balance(date_from, date_to)
+
+
+@router.get("/admin/finance/journal/reconcile")
+async def journal_reconcile(admin: dict = Depends(require_finance)):
+    import journal
+    return await journal.reconcile()
+
+
+@router.get("/admin/finance/journal/entries")
+async def journal_entries(account: Optional[str] = None, source_id: Optional[str] = None, page: int = 1, page_size: int = 25,
+                          admin: dict = Depends(require_finance)):
+    page, page_size = clamp_page(page, page_size)
+    q = {}
+    if account:
+        q["lines.account"] = account
+    if source_id:
+        q["$or"] = [{"source.order_id": source_id}, {"source.vendor_id": source_id}, {"source.user_id": source_id},
+                    {"source.entry_id": source_id}, {"source.refund_event": source_id}]
+    total = await db.journal_entries.count_documents(q)
+    rows = await db.journal_entries.find(q, {"_id": 0}).sort("at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    return {"items": rows, **page_meta(total, page, page_size)}
+
+
+def _is_day(s: str) -> bool:
+    try:
+        datetime.strptime(s, "%Y-%m-%d")
+        return True
+    except ValueError:
+        return False
+
+
+# ------------------------------------------------------------------------------------------------ Phase 5: dashboard + statements
+@router.get("/admin/finance/dashboard")
+async def finance_dashboard(date_from: Optional[str] = None, date_to: Optional[str] = None, admin: dict = Depends(require_finance)):
+    """Instruction section 12: the financial dashboard, computed from the central journal (it reconciles to it by construction),
+    with the journal-vs-sources reconciliation result alongside."""
+    import journal
+    from exports import date_bounds
+    date_bounds(date_from, date_to)                       # 400 for a bad date or a start after the end
+    # Phase 5 browser check: a journal that lags its sources (records made since the last release-job run) was reported as
+    # reconciliation issues. Post what is pending first (idempotent, append-only), so the figures and the check are current;
+    # anything still reported after this is a real mismatch.
+    synced = await journal.sync()
+    out = await journal.summary(date_from, date_to)
+    rec = await journal.reconcile()
+    out["reconciliation"] = {"ok": rec["ok"], "issue_count": rec["issue_count"], "issues": rec["issues"][:20]}
+    out["sync"] = {"posted": synced["posted"], "errors": len(synced["errors"])}
+    return out
+
+
+def _dashboard_rows(d: dict) -> list:
+    from statement_files import rupees
+    hg, v, ai, pr, pos = d["homegenie"], d["vendor"], d["admin_income"], d["profit"], d["position_at_end"]
+    return [
+        ["Collections - online", rupees(d["collections"]["online_paise"])], ["Collections - cash on delivery", rupees(d["collections"]["cod_paise"])],
+        ["Collections - total", rupees(d["collections"]["total_paise"])], ["Customer refunds paid", rupees(d["refunds_paid_paise"])],
+        ["Vendor payables at end of period", rupees(v["payable_at_end_paise"])], ["Vendor settlements paid", rupees(v["settlements_paid_paise"])],
+        ["Vendor adjustments (net)", rupees(v["adjustments_net_paise"])],
+        ["Admin income - vendor commission", rupees(ai["vendor_commission_paise"])], ["Admin income - COD fee", rupees(ai["cod_fee_paise"])],
+        ["HomeGenie 10% sharing commission (net)", rupees(hg["link_commission_net_paise"])],
+        ["HomeGenie 30% personal purchase benefit (net)", rupees(hg["purchase_benefit_net_paise"])],
+        ["Legacy commission (net)", rupees(hg["legacy_commission_net_paise"])], ["Manual HomeGenie credits", rupees(hg["manual_credits_paise"])],
+        ["HomeGenie earnings reversed", rupees(hg["reversed_paise"])], ["HomeGenie earnings released", rupees(hg["released_paise"])],
+        ["HomeGenie pending at end", rupees(hg["pending_at_end_paise"])], ["HomeGenie held for withdrawals at end", rupees(hg["held_for_withdrawal_at_end_paise"])],
+        ["HomeGenie available at end", rupees(hg["available_at_end_paise"])], ["HomeGenie withdrawals paid", rupees(hg["withdrawals_paid_paise"])],
+        ["HomeGenie payouts failed (returned)", rupees(hg["withdrawals_failed_paise"])],
+        ["Collection-agent expenses", "not recorded yet (COD agent model pending)"],
+        ["Revenue", rupees(pr["revenue_paise"])], ["Expenses", rupees(pr["expenses_paise"])], ["Profit / (loss)", rupees(pr["net_paise"])],
+        ["Assets at end", rupees(pos["assets_paise"])], ["Liabilities at end", rupees(pos["liabilities_paise"])],
+        ["Net financial position", rupees(pos["net_paise"])], ["Collections not yet allocated", rupees(pos["unallocated_collections_paise"])],
+        ["Journal balanced", "yes" if d["balanced"] else "NO"],
+        ["Reconciled to source records", "yes" if d["reconciliation"]["ok"] else f"NO - {d['reconciliation']['issue_count']} issue(s)"],
+    ]
+
+
+@router.get("/admin/finance/dashboard/export")
+async def finance_dashboard_export(request: Request, format: str = "pdf", date_from: Optional[str] = None, date_to: Optional[str] = None,
+                                   admin: dict = Depends(require_finance)):
+    from exports import audit_export, new_export_id
+    from statement_files import file_response
+    if format not in ("pdf", "xlsx"):
+        raise HTTPException(status_code=400, detail="format must be pdf or xlsx")
+    d = await finance_dashboard(date_from, date_to, admin)
+    eid = new_export_id()
+    await audit_export(admin, request, "finance_dashboard", eid, rows=len(_dashboard_rows(d)), date_from=date_from, date_to=date_to)
+    return file_response(format, "Home Genies - financial summary", [("Period", f"{date_from or 'start'} to {date_to or 'today'}"),
+                                                                   ("Journal entries in period", d["entries"])],
+                         ["Figure", "Amount (INR)"], _dashboard_rows(d), "financial-summary", eid)
+
+
+@router.get("/vendor/finance/statement/export")
+async def vendor_statement_file(request: Request, format: str = "pdf", date_from: Optional[str] = None, date_to: Optional[str] = None,
+                                user: dict = Depends(require_approved_vendor)):
+    """Instruction section 10: the vendor's settlement statement as PDF or Excel - this vendor only, date-filtered, with totals."""
+    from exports import audit_export, check_size, date_bounds, new_export_id
+    from statement_files import file_response, rupees
+    if format not in ("pdf", "xlsx"):
+        raise HTTPException(status_code=400, detail="format must be pdf or xlsx")
+    eid, v = new_export_id(), user["_vendor"]
+    ctx = {"date_from": date_from, "date_to": date_to, "scope": f"vendor:{v['id']}"}
+    dr = date_bounds(date_from, date_to)
+    q = {"vendor_id": v["id"], **({"posted_at": dr} if dr else {})}
+    await check_size(user, request, "vendor_statement", eid, await db.vendor_ledger.count_documents(q), STATEMENT_MAX_ROWS, **ctx)
+    rows = await db.vendor_ledger.find(q, {"_id": 0}).sort("posted_at", 1).to_list(STATEMENT_MAX_ROWS)
+    labels = {"SALE_COLLECTED": "Sale", "SALE_REVERSAL": "Sale reversed", "REFUND": "Customer refund share", "COMMISSION": "Platform commission",
+              "ADJUSTMENT": "Adjustment", "SETTLEMENT_PAID": "Settlement paid"}
+    out = [[(r.get("posted_at") or "")[:10], labels.get(r["type"], r["type"]), r.get("order_number") or r.get("order_id") or "",
+            r.get("reason", ""), rupees(r["amount_paise"])] for r in rows]
+    total = sum(r["amount_paise"] for r in rows)
+    await audit_export(user, request, "vendor_statement", eid, rows=len(rows), **ctx)
+    return file_response(format, f"Settlement statement - {v.get('business_name', '')}",
+                         [("Period", f"{date_from or 'start'} to {date_to or 'today'}"), ("Entries", len(rows))],
+                         ["Date", "Entry", "Order", "Note", "Amount (INR)"], out, "vendor-statement", eid,
+                         totals=["", "", "", "Net for the period", rupees(total)])

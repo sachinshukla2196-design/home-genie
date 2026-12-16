@@ -11,8 +11,12 @@ import { useI18n } from "@/context/I18nContext";
 import { useAuth } from "@/context/AuthContext";
 import { API, apiError } from "@/lib/api";
 import { downloadCsv } from "@/components/vendor/kit";
+import { can } from "@/lib/roles";
 
 const REPORTS = ["registrations", "sales", "orders", "payments", "referrals", "wallet"];
+// Phase 5 need-to-know: money reports are for the finance roles only (admin_routes.FINANCE_REPORTS); the server enforces it
+export const FINANCE_REPORTS = ["payments", "commissions", "wallet", "withdrawals"];
+export const reportsFor = (user) => REPORTS.filter((r) => !FINANCE_REPORTS.includes(r) || can(user, "finance"));
 // Programme 02 / W4: the same roles the server allows to export (admin_order_ops.EXPORT_ROLES). The server is the authority;
 // hiding the button only avoids offering an action that would be refused.
 const EXPORT_ROLES = ["super_admin", "admin", "accounts_admin"];
@@ -55,7 +59,7 @@ export default function AdminReports() {
         <Button onClick={exportCsv} disabled={busy || !!error} className="hg-btn h-11 rounded-full px-6" data-testid="export-report"><Download size={15} className="mr-1.5" /> {t("cta.export")}</Button>
       </> : null} />
       <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:px-0">
-        {REPORTS.map((r) => {
+        {reportsFor(user).map((r) => {
           const on = report === r;
           return (
             <button key={r} onClick={() => setReport(r)} data-testid={`report-tab-${r}`} aria-pressed={on}

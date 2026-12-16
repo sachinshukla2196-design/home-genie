@@ -113,6 +113,10 @@ async def redeem(body: RedeemIn, request: Request, user: dict = Depends(get_curr
         raise HTTPException(status_code=409, detail=OFF_NOTE)
     if not is_commission_eligible(user):
         raise HTTPException(status_code=403, detail="Rewards can be redeemed by active HomeGenies only.")
+    from hg_programme import money_out_block
+    blocked = money_out_block(user)
+    if blocked:                         # Phase 5: points are earnings; a suspended HG cannot spend them either (held, still visible)
+        raise HTTPException(status_code=403, detail=blocked)
     rid = _rid(user["id"], body.idempotency_key)
     existing = await db.reward_redemptions.find_one({"id": rid}, {"_id": 0})
     if existing:

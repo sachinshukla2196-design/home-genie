@@ -37,7 +37,8 @@ def _person(key, role="distributor", status="green", sponsor=None):
     S[key] = uid
     return {"id": uid, "distributor_id": f"HG{70000 + len(S):06d}", "full_name": f"{key} person", "mobile": f"91700{len(S):05d}",
             "email": f"{key}-{uid[:6]}@example.com", "password_hash": hash_password("x" * 12), "role": role, "status": status,
-            "account_status": "active", "sponsor_user_id": sponsor, "created_at": now_iso(), "updated_at": now_iso()}
+            "account_status": "active", "sponsor_user_id": sponsor, "created_at": now_iso(), "updated_at": now_iso(),
+            **({"hg_qualification": {"order_id": "pre-existing", "status": "confirmed", "kind": "first", "benefit": True}} if role == "distributor" and status == "green" else {})}
 
 
 @pytest.fixture(scope="module")
@@ -90,13 +91,12 @@ def _comms(c, oid):
 def test_a_new_sale_creates_no_team_commission_whatever_the_stored_rate(c):
     _run(c, lambda: db.business_settings.update_one({"id": "business_settings"}, {"$set": {"commission_team_pct": 5.0}}))  # legacy value
     try:
-        o = _order(c)
+        o = _order(c, marketing={"basis": "candidate"})                 # through the seller's link (model v3)
         b = _run(c, lambda: db.users.find_one({"id": S["buyer"]}, {"_id": 0}))
-        assert _run(c, lambda: distribute_sale_commissions(o, b))["credited"] == 2
-        assert sorted((x["type"], x["user_id"], x["amount_paise"]) for x in _comms(c, o["id"])) == sorted(
-            [("COMMISSION_DIRECT", S["seller"], 30000), ("COMMISSION_REFERRAL", S["referrer"], 10000)])
-        plan = _run(c, lambda: db.commission_plans.find_one({"_id": o["id"]}))
-        assert all(i["type"] != TXN_TEAM for i in plan["items"]) and plan["funding"]["commission_paise"] == 40000
+        assert _run(c, lambda: distribute_sale_commissions(o, b))["credited"] == 1
+        assert [(x["type"], x["user_id"], x["amount_paise"]) for x in _comms(c, o["id"])] == [("HG_LINK_COMMISSION", S["seller"], 10000)]
+        plan = _run(c, lambda: db.commission_plans.find_one({"_id": o["id"]}))     # no team, no referrer/inviter payout
+        assert all(i["type"] != TXN_TEAM for i in plan["items"]) and plan["funding"]["commission_paise"] == 10000
         assert _run(c, lambda: db.commissions.count_documents({"user_id": S["team"]})) == 0
     finally:
         _run(c, lambda: db.business_settings.update_one({"id": "business_settings"}, {"$set": {"commission_team_pct": 0.0}}))
@@ -169,42 +169,34 @@ def _act(c, who):
     return r.json()
 
 
-def test_the_rule_is_shown_before_any_purchase_and_account_creation_alone_is_not_enough(c):
+def test_the_rule_is_shown_before_any_purchase_and_an_application_alone_is_not_enough(c):
     d = _act(c, "red")
-    assert d["applies"] is True and d["state"] == "no_qualifying_order" and d["orders"] == []
+    assert d["applies"] is True and d["state"] == "awaiting_approval" and d["can_share"] is False
     assert d["min_subtotal_paise"] == 250000
-    assert "Rs 2,500 before GST" in d["rule"] and "not added together" in d["rule"] and "on its own does not" in d["rule"]
+    assert "assesses your application" in d["rule"] and "at least Rs 2,500 excluding GST" in d["rule"]
+    assert "30% personal purchase benefit on that purchase only" in d["rule"] and "another HomeGenie's" in d["rule"]
     assert _act(c, "cust")["state"] == "not_applicable" and _act(c, "super")["applies"] is False
     green = _act(c, "seller")
-    assert green["state"] == "active" and "orders" not in green
+    assert green["state"] == "qualified" and green["can_share"] is True
 
 
-def test_only_a_valid_single_order_counts_and_only_the_members_own_orders_are_shown(c):
-    _order(c, buyer="red", seller=None, sub_paise=249999)                                        # 1 paisa short: not listed
-    _order(c, buyer="red", seller=None, sub_paise=150000)
-    _order(c, buyer="red", seller=None, sub_paise=150000)                                        # 3,000 in total, never added up
-    assert _act(c, "red")["state"] == "no_qualifying_order"
-    _order(c, buyer="red", seller=None, sub_paise=300000, status="cancelled")
-    _order(c, buyer="red", seller=None, sub_paise=300000, payment_status="refunded", refunded_paise=315000)
-    _order(c, buyer="red2", seller=None, sub_paise=500000)                                       # someone else's qualifying order
-    d = _act(c, "red")
-    assert d["state"] == "no_qualifying_order"
-    assert sorted(o["reason"] for o in d["orders"]) == ["order_cancelled_or_unfulfillable", "order_refunded"]
-    assert all(set(o) == {"order_number", "subtotal_paise", "qualifies", "waiting", "reason", "explanation"} for o in d["orders"])
-    _order(c, buyer="red", seller=None, sub_paise=250000, payment_status="pending", status="pending")
-    d = _act(c, "red")
-    assert d["state"] == "order_in_progress" and any(o["reason"] == "payment_not_confirmed" and o["waiting"] for o in d["orders"])
+def test_purchases_never_approve_an_application_and_the_view_changes_nothing(c):
+    # owner decisions 2026-12-15: approval is the admin's assessment; a purchase - however large - neither approves nor queues it
     _order(c, buyer="red", seller=None, sub_paise=250000)                                        # exactly 2,500 before GST, paid
+    _order(c, buyer="red", seller=None, sub_paise=500000)
     d = _act(c, "red")
-    assert d["state"] == "awaiting_review" and sum(o["qualifies"] for o in d["orders"]) == 1
+    assert d["state"] == "awaiting_approval" and d["qualification"] is None
     assert _run(c, lambda: db.users.find_one({"id": S["red"]}))["status"] == "red"                # showing it activates nothing
     assert c.post("/api/me/homegenie-activation", headers=_hdr("red"), json={"status": "green"}).status_code == 405
-    assert _act(c, "red2")["state"] == "awaiting_review" and len(_act(c, "red2")["orders"]) == 1
+    assert _act(c, "red2")["state"] == "awaiting_approval"
 
 
 def test_the_cart_check_uses_the_orders_own_gst_arithmetic(c):
     chk = lambda who, items: c.post("/api/me/homegenie-activation/check", headers=_hdr(who), json={"items": items})  # noqa: E731
-    r = chk("red", [{"product_id": S["p1050"], "quantity": 2}])
+    assert chk("red", [{"product_id": S["p1050"], "quantity": 1}]).json()["applies"] is False       # not approved yet
+    assert chk("seller", [{"product_id": S["p1050"], "quantity": 1}]).json()["applies"] is False    # already qualified
+    _run(c, lambda: db.users.update_one({"id": S["red2"]}, {"$set": {"status": "green"}}))          # approved, not yet qualified
+    r = chk("red2", [{"product_id": S["p1050"], "quantity": 2}])
     d = r.json()
     assert r.status_code == 200 and d["applies"] is True
     assert d["subtotal_before_gst_paise"] == 200000 and d["meets_minimum"] is False and d["short_by_paise"] == 50000

@@ -33,7 +33,8 @@ def _person(key, role="distributor", status="green", sponsor=None):
     S[key] = uid
     return {"id": uid, "distributor_id": "M" + uid[:7].upper(), "full_name": key, "mobile": "9" + f"{abs(hash(uid)) % 10**9:09d}",
             "email": f"{key}-{uid[:6]}@example.com", "password_hash": hash_password(PW), "role": role, "status": status,
-            "account_status": "active", "sponsor_user_id": sponsor, "created_at": now_iso(), "updated_at": now_iso()}
+            "account_status": "active", "sponsor_user_id": sponsor, "created_at": now_iso(), "updated_at": now_iso(),
+            **({"hg_qualification": {"order_id": "pre-existing", "status": "confirmed", "kind": "first", "benefit": True}} if role == "distributor" and status == "green" else {})}
 
 
 @pytest.fixture(scope="module")
@@ -47,7 +48,7 @@ def c():
             team = _person("team")
             referrer = _person("referrer", sponsor=team["id"])
             seller = _person("seller", sponsor=referrer["id"])
-            people = [team, referrer, seller, _person("buyer"), _person("admin", role="admin"), _person("super", role="super_admin"),
+            people = [team, referrer, seller, _person("buyer"), _person("admin", role="admin"), _person("super", role="super_admin"), _person("super2", role="super_admin"),
                       _person("finance", role="accounts_admin"), _person("support", role="support_admin"), _person("other")]
             await db.users.insert_many([dict(u) for u in people])
         client.portal.call(seed)
@@ -60,19 +61,19 @@ def _run(c, fn):
 
 
 def _commissioned_order(c, method="online", proven=True):
-    """A paid order whose two commissions (direct + referral; team is retired) were created by the real distribution code, then aged
-    past the return window."""
+    """A paid order through the seller's link whose commission (model v3: the link HomeGenie's 10 %; nobody up the chain) was
+    created by the real distribution code, then aged past the return window. Rs 3,000 so the 10 % is Rs 300."""
     oid = new_id()
     o = {"id": oid, "order_number": "MM-" + oid[:6].upper(), "user_id": S["buyer"], "seller_user_id": S["seller"],
-         "payment_method": method, "payment_status": "paid", "status": "delivered", "subtotal": 1000.0, "subtotal_paise": 100000,
-         "total": 1050.0, "total_paise": 105000, "fulfilments": [], "items": [], "refunded_paise": 0, "refunded_amount": 0.0,
+         "payment_method": method, "payment_status": "paid", "status": "delivered", "subtotal": 3000.0, "subtotal_paise": 300000,
+         "total": 3150.0, "total_paise": 315000, "fulfilments": [], "items": [], "refunded_paise": 0, "refunded_amount": 0.0,
          "paid_at": now_iso(), "created_at": now_iso()}
     if method == "cod":
-        o["cod_collection"] = {"type": "courier_confirmation", "reference": "AWB-MM", "expected_paise": 105000, "collected_paise": 105000,
+        o["cod_collection"] = {"type": "courier_confirmation", "reference": "AWB-MM", "expected_paise": 315000, "collected_paise": 315000,
                                "recorded_by": "x", "verified_by_system": False}
     _run(c, lambda: db.orders.insert_one(dict(o)))
     buyer = _run(c, lambda: db.users.find_one({"id": S["buyer"]}, {"_id": 0}))
-    assert _run(c, lambda: distribute_sale_commissions(o, buyer))["credited"] == 2
+    assert _run(c, lambda: distribute_sale_commissions(o, buyer))["credited"] == 1
     assert _run(c, lambda: db.commissions.count_documents({"order_id": oid, "user_id": S["team"]})) == 0   # team commission retired
     _run(c, lambda: db.commissions.update_many({"order_id": oid}, {"$set": {"created_at": OLD}}))
     _run(c, lambda: db.orders.update_one({"id": oid}, {"$set": {"status": "delivered", "delivered_at": OLD}}))   # decision 2
@@ -84,7 +85,7 @@ def _commissions(c, oid):
 
 
 def _direct(c, oid):
-    return next(x for x in _commissions(c, oid) if x["type"] == "COMMISSION_DIRECT")
+    return next(x for x in _commissions(c, oid) if x["type"] == "HG_LINK_COMMISSION")      # the order's only commission (v3)
 
 
 def _wallet(c, uid):
@@ -262,17 +263,18 @@ def _refund(c, oid, amount):
     return _run(c, lambda: shop_routes.reverse_order_financials(oid, admin, None, refund_amount=amount, reference=f"RF-{new_id()[:8]}", reason="test"))
 
 
-def test_a_held_commission_is_still_clawed_back_by_a_refund_and_cannot_release_the_full_amount(c):
+def test_a_held_commission_is_still_clawed_back_by_a_refund_and_nothing_is_left_to_release(c):
     oid = _commissioned_order(c)
     d = _direct(c, oid)
     _hold(c, "finance", d["id"])
     pend0, _ = _wallet(c, d["user_id"])
-    assert _refund(c, oid, 105.0)["reversed"] == 2                                               # 10% of the order
+    assert _refund(c, oid, 315.0)["reversed"] == 1                                               # 10% of the order refunded
     after = _direct(c, oid)
-    assert after["status"] == "PARTIALLY_REVERSED" and after["reversed_paise"] == 3000
-    assert round(pend0 - _wallet(c, d["user_id"])[0], 2) == 30.0
+    # owner decision 2026-12-15: ANY partial refund reverses the whole 10 % - the hold does not shield it
+    assert after["status"] == "REVERSED" and after["reversed_paise"] == 30000
+    assert round(pend0 - _wallet(c, d["user_id"])[0], 2) == 300.0
     r = _release(c, "finance", d["id"])
-    assert r.status_code == 200 and _direct(c, oid)["released_paise"] == 27000                  # only what is still owed
+    assert r.status_code == 409 and not _direct(c, oid).get("released_paise") and _released_rows(c, d["id"]) == 0   # nothing owed
 
 
 def test_a_legacy_held_status_record_is_clawed_back_and_cannot_bypass_any_condition(c):
@@ -282,19 +284,20 @@ def test_a_legacy_held_status_record_is_clawed_back_and_cannot_bypass_any_condit
     _run(c, lambda: db.orders.update_one({"id": oid}, {"$set": {"payment_status": "cod_discrepancy"}}))
     assert _release(c, "finance", d["id"]).status_code == 409 and _released_rows(c, d["id"]) == 0
     _run(c, lambda: db.orders.update_one({"id": oid}, {"$set": {"payment_status": "paid"}}))
-    assert _refund(c, oid, 105.0)["reversed"] == 2
-    assert _direct(c, oid)["reversed_paise"] == 3000
+    assert _refund(c, oid, 315.0)["reversed"] == 1
+    assert _direct(c, oid)["reversed_paise"] == 30000                                            # the whole 10 % (2026-12-15)
 
 
 # ================================================================ manual wallet credit
 def _credit(c, who, did="buyer", amount=250.0, reason="Goodwill adjustment", rid=None, **extra):
     """Decision 4 (maker-checker): `who` requests the credit; the OTHER finance administrator approves it. Returns the
     approval response when the request was accepted, otherwise the request's own refusal."""
-    body = {"distributor_id": _did(c, did), "amount": amount, "reason": reason, "request_id": rid or ("rq-" + new_id()[:16]), **extra}
+    body = {"distributor_id": _did(c, did), "amount": amount, "reason": reason, "request_id": rid or ("rq-" + new_id()[:16]),
+            "evidence": "Support ticket T-100", **extra}            # Phase 5: evidence is mandatory
     r = c.post("/api/admin/wallet/credit", headers=_hdr(S[who]), json=body)
     if r.status_code != 200 or r.json().get("approval", {}).get("status") != "pending":
         return r, body
-    checker = "super" if who != "super" else "finance"
+    checker = "super" if who != "super" else "super2"      # Phase 5: the checker of a manual credit is a Super Admin
     return c.post(f"/api/admin/finance/approvals/{r.json()['approval']['id']}/approve", headers=_hdr(S[checker]), json={}), body
 
 
@@ -338,7 +341,7 @@ def test_a_missing_reason_or_request_id_is_refused(c):
 
 
 def test_unknown_distributor_is_refused(c):
-    r = c.post("/api/admin/wallet/credit", headers=_hdr(S["finance"]), json={"distributor_id": "NOPE9999", "amount": 10, "reason": "Valid reason", "request_id": "rq-12345678"})
+    r = c.post("/api/admin/wallet/credit", headers=_hdr(S["finance"]), json={"distributor_id": "NOPE9999", "amount": 10, "reason": "Valid reason", "request_id": "rq-12345678", "evidence": "Ticket 1"})
     assert r.status_code == 404
 
 
@@ -367,7 +370,8 @@ def test_a_repeated_request_id_credits_once_and_a_conflicting_reuse_is_refused(c
 def test_concurrent_identical_credits_apply_once(c):
     """Four identical submissions make ONE request; four concurrent approvals by the checker apply it ONCE."""
     rid = "rq-" + new_id()[:16]
-    model = admin_routes.WalletCreditBody(distributor_id=_did(c, "buyer"), amount=75.0, reason="Concurrent double click", request_id=rid)
+    model = admin_routes.WalletCreditBody(distributor_id=_did(c, "buyer"), amount=75.0, reason="Concurrent double click", request_id=rid,
+                                       evidence="Support ticket T-200")
     fin = {"id": S["finance"], "role": "accounts_admin", "distributor_id": "X"}
     before = _state(c, "buyer")
 

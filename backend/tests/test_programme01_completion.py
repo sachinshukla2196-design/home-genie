@@ -115,9 +115,8 @@ def test_admin_manual_payment_completes(w):
     got = w.get(o["id"])
     assert got["payment_status"] == "paid" and "completion_due" not in got and got["completion"]["outcome"] == "completed"
     assert len(w.ledger(o["id"], "SALE_COLLECTED", "va")) == 1
-    # model v2: an ACTIVE HomeGenie's own purchase earns exactly one 30 % direct-purchase benefit, to them - no link, no one else
-    assert w.kinds(o["id"]) == [("HG_PURCHASE_BENEFIT", S["seller"]["id"])]
-    assert w.comms(o["id"])[0]["amount_paise"] == 28571    # 30 % of the pre-GST base (Rs 1,000 incl. 5 % GST -> Rs 952.38)
+    # model v3: a qualified HomeGenie's later own purchase (and one below Rs 2,500 excluding GST) earns nothing - no 30 %, no 10 %
+    assert w.kinds(o["id"]) == []
 
 
 def test_cod_collection_completes_without_online_notification(w):

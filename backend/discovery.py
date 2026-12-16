@@ -100,14 +100,19 @@ async def search(request: Request, q: Optional[str] = None, category: Optional[s
     match = None
     if text:
         sku_q = None
-        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\-]{1,39}", text) and any(ch.isdigit() for ch in text):
+        sku_like = bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\-]{1,39}", text)) and any(ch.isdigit() for ch in text)
+        if sku_like:
             rx = {"$regex": f"^{re.escape(text)}$", "$options": "i"}
             sku_q = {"$or": [{"sku": rx}, {"variants.sku": rx}]}           # an exact SKU wins over word matches on its parts
         total = await db.products.count_documents({**flt, **sku_q}) if sku_q else 0
+        # A code with a separator and a digit (e.g. DEMO-HOU-007) is never word-searched: the text index would split it into
+        # "demo", "hou", "007" and list unrelated products when that SKU is not on sale (owner work order 2026-12-15). It goes to
+        # the escaped "contains" match instead, so a partial code such as DEMO-HOU still lists that range.
+        code_like = sku_like and any(ch in "-._" for ch in text)
         if total:
             match = "sku"
             flt.update(sku_q)
-        elif (total := await db.products.count_documents({**flt, "$text": {"$search": text}})):
+        elif not code_like and (total := await db.products.count_documents({**flt, "$text": {"$search": text}})):
             match = "words"
             flt["$text"] = {"$search": text}
             proj = {**proj, "score": {"$meta": "textScore"}}

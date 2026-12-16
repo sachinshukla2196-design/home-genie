@@ -91,6 +91,8 @@ def c():
                 u = {"id": new_id(), "distributor_id": did, "full_name": did, "mobile": mobile, "email": None,
                      "password_hash": hash_password("Pass-1234x"), "role": role, "status": status, "account_status": "active",
                      "sponsor_user_id": sponsor["id"] if sponsor else None, "created_at": now_iso(), "updated_at": now_iso()}
+                if u["role"] == "distributor" and u["status"] == "green":   # an established HG (qualifying purchase done)
+                    u["hg_qualification"] = {"order_id": "pre-existing", "status": "confirmed", "kind": "first", "benefit": True}
                 await db.users.insert_one(dict(u))
                 return u
             S["team"] = await user("9100000501", "distributor", "HGTEAM")
@@ -157,21 +159,33 @@ def test_totals_are_never_off_by_a_paisa_across_many_prices_and_quantities(c):
 
 def test_commissions_are_exact_paise_and_wallets_hold_them_exactly(c):
     p = _product(c, "M-2", 33.33)
-    # model v2: an ACTIVE HomeGenie (ref) buys through another HomeGenie's (seller's) link: 30 % direct-purchase benefit to the buyer,
-    # 10 % referral commission to the link owner, nothing to anyone who invited either of them (team commission retired)
+    # model v3 (owner decisions 2026-12-15): an already-qualified HomeGenie (ref) buying through another HomeGenie's (seller's)
+    # link is a customer there - only the link owner's 10 %, never 30 % and 10 % on one order, nothing to any inviter
     o = _order(c, p["id"], 3, who="ref")                       # 99.99 incl. GST -> pre-GST base 95.23
     _pay(c, o)
     rows = {r["type"]: r for r in c.portal.call(lambda: db.commissions.find({"order_id": o["id"]}).to_list(10))}
-    assert set(rows) == {"HG_PURCHASE_BENEFIT", "HG_LINK_COMMISSION"}
-    assert (rows["HG_PURCHASE_BENEFIT"]["user_id"], rows["HG_PURCHASE_BENEFIT"]["amount_paise"]) == (S["ref"]["id"], 2857)
+    assert set(rows) == {"HG_LINK_COMMISSION"}
     assert (rows["HG_LINK_COMMISSION"]["user_id"], rows["HG_LINK_COMMISSION"]["amount_paise"]) == (S["seller"]["id"], 952)
-    assert rows["HG_PURCHASE_BENEFIT"]["amount"] == 28.57 and rows["HG_PURCHASE_BENEFIT"]["base_paise"] == 9523
     assert rows["HG_LINK_COMMISSION"]["amount"] == 9.52 and rows["HG_LINK_COMMISSION"]["base_paise"] == 9523
-    assert c.portal.call(lambda: db.commissions.count_documents({"order_id": o["id"], "user_id": S["team"]["id"]})) == 0
+    assert c.portal.call(lambda: db.commissions.count_documents({"order_id": o["id"], "user_id": {"$in": [S["team"]["id"], S["ref"]["id"]]}})) == 0
     w = c.portal.call(lambda: db.wallets.find_one({"user_id": S["seller"]["id"]}))
     assert w["pending_balance_paise"] == 952 and w["pending_balance"] == 9.52
-    w = c.portal.call(lambda: db.wallets.find_one({"user_id": S["ref"]["id"]}))
-    assert w["pending_balance_paise"] == 2857 and w["pending_balance"] == 28.57
+
+
+def test_the_30_percent_benefit_is_exact_paise_on_the_value_excluding_gst(c):
+    hg = {"id": new_id(), "distributor_id": "HGQUAL", "full_name": "HGQUAL", "mobile": "9100000507", "email": None,
+          "password_hash": "x", "role": "distributor", "status": "green", "account_status": "active",
+          "created_at": now_iso(), "updated_at": now_iso()}             # approved, qualifying purchase not made yet
+    c.portal.call(lambda: db.users.insert_one(dict(hg)))
+    S["qual"] = hg
+    p = _product(c, "M-2Q", 1000.03)
+    o = _order(c, p["id"], 3, seller=None, who="qual")         # 3,000.09 incl. GST -> 2,857.23 excluding GST (half-up)
+    assert (o["total_paise"], o["subtotal_paise"], o["gst_paise"], o["hg_personal_qualifying"]) == (300009, 285723, 14286, True)
+    _pay(c, o)
+    rows = c.portal.call(lambda: db.commissions.find({"order_id": o["id"]}).to_list(10))
+    assert [(r["type"], r["user_id"], r["base_paise"], r["amount_paise"], r["amount"]) for r in rows] == \
+        [("HG_PURCHASE_BENEFIT", hg["id"], 285723, 85717, 857.17)]   # 30 % of 2,857.23 = 857.169 -> 857.17, never of 3,000.09
+    assert c.portal.call(lambda: db.wallets.find_one({"user_id": hg["id"]}))["pending_balance_paise"] == 85717
 
 
 # ============================================================ wallets
@@ -233,12 +247,12 @@ def test_withdrawal_is_checked_in_exact_paise(c):
 # ============================================================ refunds reconcile to the paisa
 def test_partial_and_final_refunds_claw_back_exactly_what_was_credited(c):
     p = _product(c, "M-3", 33.33)
-    pend = lambda uid: c.portal.call(lambda: db.wallets.find_one({"user_id": uid}) or {"pending_balance_paise": 0})["pending_balance_paise"]
+    pend = lambda uid: (c.portal.call(lambda: db.wallets.find_one({"user_id": uid})) or {"pending_balance_paise": 0})["pending_balance_paise"]
     start = {u["id"]: pend(u["id"]) for u in (S["seller"], S["ref"])}     # wallets already hold earlier tests' credits (team: retired, none)
     o = _order(c, p["id"], 3, who="ref")                       # total 99.99 incl. GST, pre-GST base 95.23
     _pay(c, o)
     credited = {r["user_id"]: r["amount_paise"] for r in c.portal.call(lambda: db.commissions.find({"order_id": o["id"]}).to_list(10))}
-    assert credited == {S["ref"]["id"]: 2857, S["seller"]["id"]: 952}   # 30 % benefit to the buyer, 10 % to the link owner
+    assert credited == {S["seller"]["id"]: 952}                # model v3: the link owner's 10 % only (the buyer is already qualified)
     assert S["team"]["id"] not in credited
     refunded = 0
     for ref, amt in (("R1", 10.0), ("R2", 33.33), ("R3", 0.01), ("R4", None)):    # last one closes the order
@@ -249,6 +263,7 @@ def test_partial_and_final_refunds_claw_back_exactly_what_was_credited(c):
     assert order["refunded_paise"] == 9999 and order["payment_status"] == "refunded" and order["refunded_amount"] == 99.99
     for row in c.portal.call(lambda: db.commissions.find({"order_id": o["id"]}).to_list(10)):
         assert row["reversed_paise"] == row["amount_paise"] and row["status"] == "REVERSED"      # exactly, never 1 paisa short/over
+        assert len(row["reversal_records"]) == 1           # owner decision 2026-12-15: the FIRST partial refund reversed all of it
     for uid in credited:
         assert pend(uid) == start[uid]                         # this order's credits were removed exactly, nothing else touched
 

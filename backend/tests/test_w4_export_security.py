@@ -348,6 +348,9 @@ def test_30_admin_dashboard_and_report_screens_still_answer(c):
     assert c.get("/api/admin/dashboard", headers=H("sup")).status_code == 200
     for rep in admin_routes.REPORTS:
         r = c.get(f"/api/admin/reports/{rep}", headers=H("adm"))
+        if rep in admin_routes.FINANCE_REPORTS:      # Phase 5 need-to-know: money reports are for the finance roles only
+            assert r.status_code == 403
+            r = c.get(f"/api/admin/reports/{rep}", headers=H("fin"))
         assert r.status_code == 200 and {"rows", "fields", "total", "truncated"} <= set(r.json())
     assert c.get("/api/admin/reports/nope", headers=H("adm")).status_code == 404
 

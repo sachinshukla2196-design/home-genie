@@ -49,6 +49,8 @@ def c():
                 u = {"id": new_id(), "distributor_id": did, "full_name": key, "mobile": "93" + new_id()[:8].replace("-", "3"), "email": None,
                      "password_hash": hash_password("Pass-1234x"), "role": role, "status": "green", "account_status": "active",
                      "created_at": now_iso(), "updated_at": now_iso()}
+                if u.get("role") == "distributor" and u.get("status") == "green":   # an established HG (qualifying purchase done)
+                    u["hg_qualification"] = {"order_id": "pre-existing", "status": "confirmed", "kind": "first", "benefit": True}
                 await db.users.insert_one(dict(u))
                 S[key] = u
             await user("cust", "distributor", "RTCUST")
@@ -245,15 +247,15 @@ def test_vendor_a_delivered_vendor_b_rto_only_b_is_reversed_and_a_can_settle(c):
     assert elig >= _net(c, o["id"], "va") > 0
     _run(c, release_due_points)
     assert all(x["released_at"] is None for x in _comms(c, o["id"]))
-    # B's refund is confirmed: half the commission (B's share) is clawed back, then the rest releases.
+    # B's refund is confirmed: owner decision 2026-12-15 - any refund reverses the WHOLE commission, so nothing is left to release.
     _confirm(c, cases[0]["id"], "UTR-RTO2-" + o["id"][:6])
     got = _get(c, o["id"])
     assert got["payment_status"] == "partially_refunded" and got["refunded_paise"] == 100000
     cm = _comms(c, o["id"])[0]
-    assert abs(cm["reversed_paise"] - cm["amount_paise"] / 2) <= 0.5 and cm["status"] == "PARTIALLY_REVERSED"
+    assert cm["reversed_paise"] == cm["amount_paise"] and cm["status"] == "REVERSED"
     _run(c, release_due_points)
     cm = _comms(c, o["id"])[0]
-    assert cm["released_at"] is not None
+    assert cm["released_at"] is None
     assert _ledger(c, o["id"], "REFUND", "va") == []                         # A never shares B's refund
     assert _wallet_ok(c)
 

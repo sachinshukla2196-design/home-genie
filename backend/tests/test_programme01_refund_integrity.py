@@ -188,8 +188,8 @@ def test_duplicate_and_concurrent_confirmation_books_once(w):
     assert outs.count(200) == 1
     assert w.confirm("fin2", case["id"], ref).status_code == 400          # already confirmed
     assert len(w.events(o["id"], "completed")) == 1 and w.get(o["id"])["refunded_paise"] == 60000
-    assert w.one_each(o["id"])                                            # model v2: the benefit row and the link row
-    assert [len(c.get("reversal_records", [])) for c in w.comms(o["id"])] == [1, 1]   # each reduced exactly once
+    assert w.one_each(o["id"])                                            # model v3: the link row only
+    assert [len(c.get("reversal_records", [])) for c in w.comms(o["id"])] == [1]      # reduced exactly once
 
 
 def test_a_reference_used_by_another_case_is_refused(w):
@@ -240,7 +240,7 @@ def test_vendor_settlement_and_commission_wait_for_the_vendors_pending_refund(w)
     assert w.confirm("fin2", case["id"], "UTR-RI-MV-" + o["id"][:6]).status_code == 200
     assert len(w.ledger(o["id"], "REFUND", "vb")) == 1 and w.ledger(o["id"], "REFUND", "va") == []
     cm = w.comms(o["id"])[0]
-    assert abs(cm["reversed_paise"] - cm["amount_paise"] / 2) <= 0.5
+    assert cm["reversed_paise"] == cm["amount_paise"] and cm["status"] == "REVERSED"   # any refund reverses the whole 10 % (2026-12-15)
     w.run(release_due_points)
-    assert w.comms(o["id"])[0]["released_at"] is not None and w.wallet_ok()
+    assert w.comms(o["id"])[0]["released_at"] is None and w.wallet_ok()               # nothing left to release
     assert w.run(ledger.reconcile_ledger)["refunds"] == 0                        # nothing left to repair

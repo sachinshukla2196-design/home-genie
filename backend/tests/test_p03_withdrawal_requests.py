@@ -300,7 +300,7 @@ def test_crash_leaves_a_recoverable_state(c, monkeypatch, where, expect_status, 
     # finance cannot act on a request that is still reserving
     if expect_status == "reserving":
         for action in ("approve", "reject"):
-            r = c.put(f"/api/admin/withdrawals/{wr['id']}", headers=_hdr(S["fin"]["id"]), json={"action": action})
+            r = c.put(f"/api/admin/withdrawals/{wr['id']}", headers=_hdr(S["fin"]["id"]), json={"action": action, "note": "Rejected in the test (reason)"})   # Phase 5: reason mandatory
             assert r.status_code in (400, 409), (action, r.text)
         assert _wds(c, u)[0]["status"] == "reserving"
 
@@ -443,7 +443,7 @@ def test_reserved_request_flows_through_review_and_reconciles(c):
     r = c.put(f"/api/admin/withdrawals/{a}", headers=_hdr(S["fin2"]["id"]),
               json={"action": "mark_paid", "payout_reference": "UTR-" + new_id()[:10]})
     assert r.status_code == 200
-    assert c.put(f"/api/admin/withdrawals/{b}", headers=_hdr(S["fin"]["id"]), json={"action": "reject"}).status_code == 200
+    assert c.put(f"/api/admin/withdrawals/{b}", headers=_hdr(S["fin"]["id"]), json={"action": "reject", "note": "Rejected in the test (reason)"}).status_code == 200
     w = _w(c, u)
     assert w == {"pending_balance": 0, "available_balance": 70000, "total_earned": 100000, "total_withdrawn": 30000}
     assert _consistent(c, u) == {}

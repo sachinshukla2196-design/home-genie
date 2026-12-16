@@ -17,7 +17,7 @@ import { SectionCard } from "@/components/PageHeader";
 import { HomeGeniePerformance } from "@/components/HomeGeniePerformance";
 import { MerchSections } from "@/components/MerchSections";
 import { CampaignBanners } from "@/components/CampaignBanners";
-import { ActivationCard } from "@/components/ActivationCard";
+import { ActivationCard, hgProgramme } from "@/components/ActivationCard";
 import { LearnLinks, MyMilestones, MyPoints, MyPromotions, MyRewards, PanelNav, PurchaseBenefit, ShareEarn, StatusBenefits } from "@/components/HomeGeniePanel";
 
 export default function Dashboard() {
@@ -37,7 +37,9 @@ export default function Dashboard() {
   const sym = d?.settings?.currency_symbol || "₹";
   const money = (v) => `${sym}${Number(v || 0).toLocaleString("en-IN")}`;
   const pts = (v) => `${Number(v || 0).toLocaleString("en-IN")} pts`;
-  const approved = user?.status === "green";
+  const hg = hgProgramme(user);              // application -> approval -> qualifying purchase (owner decisions 2026-12-15)
+  const approved = hg.approved;
+  const sharing = hg.qualified && !hg.suspended;
 
   const quick = [
     { key: "qa.shop", icon: ShoppingBag, to: "/app/products" },
@@ -88,13 +90,15 @@ export default function Dashboard() {
             </Button>
           </div>
         </motion.div>
-      ) : (
+      ) : sharing ? (
         <div className="hg-card flex items-center gap-3 p-4 text-forest" data-testid="active-banner">
           <CheckCircle2 size={22} /> <span className="font-medium">{t("dash.activeMsg")}</span>
         </div>
-      )}
+      ) : null}
 
-      {!approved && <ActivationCard />}
+      {!sharing && <ActivationCard />}
+      {/* qualified, but the qualifying purchase is still inside its return window: say so (benefit pending / not credited) */}
+      {sharing && user?.hg_qualification?.status === "provisional" && <ActivationCard compact />}
       <StatusBenefits plan={d.plan} />
       </section>
 

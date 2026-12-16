@@ -34,7 +34,8 @@ def _person(key, role="distributor", status="green", sponsor=None):
     S[key] = uid
     return {"id": uid, "distributor_id": "Q" + uid[:7].upper(), "full_name": key, "mobile": "9" + f"{abs(hash(uid)) % 10**9:09d}",
             "email": f"{key}-{uid[:6]}@example.com", "password_hash": hash_password("x" * 12), "role": role, "status": status,
-            "account_status": "active", "sponsor_user_id": sponsor, "created_at": now_iso(), "updated_at": now_iso()}
+            "account_status": "active", "sponsor_user_id": sponsor, "created_at": now_iso(), "updated_at": now_iso(),
+            **({"hg_qualification": {"order_id": "pre-existing", "status": "confirmed", "kind": "first", "benefit": True}} if role == "distributor" and status == "green" else {})}
 
 
 @pytest.fixture(scope="module")
@@ -99,30 +100,30 @@ def _age(c, oid):
 
 
 # ================================================================ the formula itself is unchanged
-def test_thirty_ten_on_the_pre_gst_subtotal_stacks_on_every_eligible_sale_and_team_is_retired(c):
-    # Team commission (5%, one more level up) was retired on 2026-12-10: the team member is in the chain and green, and
-    # still gets nothing. Nothing is redirected to anyone else.
-    for _ in range(2):                                                         # recurring, not first purchase only
+def test_ten_percent_on_the_pre_gst_subtotal_recurs_on_every_eligible_sale_and_nobody_up_the_chain_earns(c):
+    # Model v3 (owner decisions 2026-12-15): a sale through the seller's link pays the seller 10 % of the product value excluding
+    # GST, on every eligible sale (not first purchase only). The seller's inviter and the team member are green and in the chain,
+    # and get nothing; nothing is redirected to anyone else.
+    for _ in range(2):
         o = _order(c)
-        assert _distribute(c, o)["credited"] == 2
-        assert sorted((x["type"], x["amount_paise"]) for x in _comms(c, o["id"])) == [
-            ("COMMISSION_DIRECT", 30000), ("COMMISSION_REFERRAL", 10000)]
-        assert not any(x["user_id"] == S["team"] for x in _comms(c, o["id"]))
-        assert [i["type"] for i in _plan(c, o["id"])["items"]] == ["COMMISSION_DIRECT", "COMMISSION_REFERRAL"]
+        assert _distribute(c, o)["credited"] == 1
+        assert [(x["type"], x["user_id"], x["amount_paise"]) for x in _comms(c, o["id"])] == [("HG_LINK_COMMISSION", S["seller"], 10000)]
+        assert not any(x["user_id"] in (S["team"], S["referrer"]) for x in _comms(c, o["id"]))
+        assert [i["type"] for i in _plan(c, o["id"])["items"]] == ["HG_LINK_COMMISSION"]
 
 
 def test_a_frozen_plan_keeps_its_rates_after_a_settings_change_and_new_orders_use_the_new_rates(c):
     o = _order(c)
     _distribute(c, o)
-    assert c.put("/api/admin/settings", headers=_hdr(S["super"]), json={"commission_direct_pct": 25.0}).status_code == 200
+    assert c.put("/api/admin/settings", headers=_hdr(S["super"]), json={"commission_referral_pct": 8.0}).status_code == 200
     try:
         assert _run(c, lambda: resume_distribution(o["id"]))["credited"] == 0
-        assert next(x for x in _comms(c, o["id"]) if x["type"] == "COMMISSION_DIRECT")["amount_paise"] == 30000
+        assert next(x for x in _comms(c, o["id"]) if x["type"] == "HG_LINK_COMMISSION")["amount_paise"] == 10000
         n = _order(c)
         _distribute(c, n)
-        assert next(x for x in _comms(c, n["id"]) if x["type"] == "COMMISSION_DIRECT")["amount_paise"] == 25000
+        assert next(x for x in _comms(c, n["id"]) if x["type"] == "HG_LINK_COMMISSION")["amount_paise"] == 8000
     finally:
-        assert c.put("/api/admin/settings", headers=_hdr(S["super"]), json={"commission_direct_pct": 30.0}).status_code == 200
+        assert c.put("/api/admin/settings", headers=_hdr(S["super"]), json={"commission_referral_pct": 10.0}).status_code == 200
 
 
 # ================================================================ funding detection (flag only; nothing is clipped)
@@ -130,23 +131,23 @@ def test_company_owned_merchandise_is_recorded_as_sufficiently_funded(c):
     o = _order(c)
     _distribute(c, o)
     f = _plan(c, o["id"])["funding"]
-    assert f["company_lines_paise"] == 100000 and f["platform_revenue_paise"] == 100000 and f["commission_paise"] == 40000
-    assert f["sufficient"] is True and f["residual_paise"] == 60000 and f["cost_of_goods"] == "not_modelled"
+    assert f["company_lines_paise"] == 100000 and f["platform_revenue_paise"] == 100000 and f["commission_paise"] == 10000
+    assert f["sufficient"] is True and f["residual_paise"] == 90000 and f["cost_of_goods"] == "not_modelled"
 
 
-@pytest.mark.parametrize("vendor,fee,sufficient", [("V20", 20000, False), ("V50", 50000, True), ("VNONE", 0, False)])
+@pytest.mark.parametrize("vendor,fee,sufficient", [("V20", 20000, True), ("V50", 50000, True), ("VNONE", 0, False)])   # vs the 10 %
 def test_vendor_merchandise_is_assessed_against_the_agreed_platform_fee_and_commission_is_never_clipped(c, vendor, fee, sufficient):
     o = _order(c, vendor=vendor)
     _distribute(c, o)
     f = _plan(c, o["id"])["funding"]
     assert f["vendor_lines_paise"] == 100000 and f["vendor_platform_fee_paise"] == fee and f["sufficient"] is sufficient
-    assert f["residual_paise"] == fee - 40000
+    assert f["residual_paise"] == fee - 10000
     assert f["vendors_without_agreement"] == (["VNONE"] if vendor == "VNONE" else [])
-    assert sum(x["amount_paise"] for x in _comms(c, o["id"])) == 40000          # the earned commission is paid in full
+    assert sum(x["amount_paise"] for x in _comms(c, o["id"])) == 10000          # the earned commission is paid in full
 
 
 def test_the_funding_report_lists_insufficient_plans_for_finance_only(c):
-    o = _order(c, vendor="V20")
+    o = _order(c, vendor="VNONE")                                              # no agreed fee: the 10 % is not covered
     _distribute(c, o)
     r = c.get("/api/admin/finance/commission-funding", headers=_hdr(S["finance"]))
     assert r.status_code == 200 and any(i["order_id"] == o["id"] for i in r.json()["items"])
@@ -168,7 +169,7 @@ def test_a_historical_plan_without_a_snapshot_is_counted_as_unassessed_and_never
 def _legacy_cod_commissions(c, mutate):
     """Commission created while COD was fully proven (or by a legacy path), then the order's evidence no longer proves it."""
     o = _order(c, method="cod")
-    assert _distribute(c, o)["credited"] == 2
+    assert _distribute(c, o)["credited"] == 1                              # the link HomeGenie's 10 % (model v3)
     _age(c, o["id"])
     _run(c, lambda: db.orders.update_one({"id": o["id"]}, {"$set": mutate}))
     return o
@@ -211,7 +212,7 @@ def test_cron_and_manual_release_racing_release_once(c):
     o = _order(c)
     _distribute(c, o)
     _age(c, o["id"])
-    d = next(x for x in _comms(c, o["id"]) if x["type"] == "COMMISSION_DIRECT")
+    d = next(x for x in _comms(c, o["id"]) if x["type"] == "HG_LINK_COMMISSION")
 
     async def race():
         return await asyncio.gather(release_due_points(), release_commission_now(d["id"]), release_commission_now(d["id"]), return_exceptions=True)
@@ -225,13 +226,13 @@ def test_cron_and_manual_release_racing_release_once(c):
 def test_buyer_in_two_positions_earns_nothing_and_nothing_is_redirected(c):
     o = _order(c, buyer="loop", seller="loop_seller")                         # loop is both referrer and team
     assert _distribute(c, o, buyer="loop")["credited"] == 1
-    assert [(x["type"], x["user_id"]) for x in _comms(c, o["id"])] == [("COMMISSION_DIRECT", S["loop_seller"])]
+    assert [(x["type"], x["user_id"]) for x in _comms(c, o["id"])] == [("HG_LINK_COMMISSION", S["loop_seller"])]
     assert _distribute(c, o, buyer="loop")["credited"] == 0 and len(_comms(c, o["id"])) == 1
 
 
 def test_a_refund_after_a_skipped_recipient_claws_back_only_what_was_paid(c):
     o = _order(c, buyer="referrer")
-    assert _distribute(c, o, buyer="referrer")["credited"] == 1          # direct only: the referrer is the buyer, team is retired
+    assert _distribute(c, o, buyer="referrer")["credited"] == 1          # the link 10 % only: the inviter (buyer) never earns
     res = _run(c, lambda: shop_routes.reverse_order_financials(o["id"], {"id": S["super"]}, None, reference="CM-RF", reason="t"))
     assert res["reversed"] == 1
     assert sorted(x["status"] for x in _comms(c, o["id"])) == ["REVERSED"]
@@ -262,12 +263,16 @@ def test_invalid_money_settings_are_refused_even_for_finance(c, bad):
         assert c.put("/api/admin/settings", headers=_hdr(S["finance"]), json=bad).status_code == 403
         assert c.put("/api/admin/settings", headers=_hdr(S["super"]), json={**bad, "return_window_reason": "Invalid value test"}).status_code == 422
     else:
-        assert c.put("/api/admin/settings", headers=_hdr(S["finance"]), json=bad).status_code == 422
+        # Phase 5 (instruction section 11): a finance admin cannot alter money rules at all; a super admin's invalid value is refused
+        assert c.put("/api/admin/settings", headers=_hdr(S["finance"]), json=bad).status_code == 403
+        assert c.put("/api/admin/settings", headers=_hdr(S["super"]), json=bad).status_code == 422
     after = c.get("/api/admin/settings", headers=_hdr(S["super"])).json()
     assert all(after[k] == before[k] for k in bad)
 
 
 def test_finance_can_make_a_valid_change_and_it_is_audited(c):
-    assert c.put("/api/admin/settings", headers=_hdr(S["finance"]), json={"cod_fee": 50.0}).status_code == 200
-    assert _run(c, lambda: db.audit_logs.count_documents({"action": "settings_updated", "user_id": S["finance"], "new_value.cod_fee": 50.0})) >= 1
-    assert c.put("/api/admin/settings", headers=_hdr(S["finance"]), json={"cod_fee": 49.0}).status_code == 200
+    # Phase 5 (instruction section 11): money rules are a Super Admin change; a finance admin is refused and nothing is saved
+    assert c.put("/api/admin/settings", headers=_hdr(S["finance"]), json={"cod_fee": 50.0}).status_code == 403
+    assert c.put("/api/admin/settings", headers=_hdr(S["super"]), json={"cod_fee": 50.0}).status_code == 200
+    assert _run(c, lambda: db.audit_logs.count_documents({"action": "settings_updated", "user_id": S["super"], "new_value.cod_fee": 50.0})) >= 1
+    assert c.put("/api/admin/settings", headers=_hdr(S["super"]), json={"cod_fee": 49.0}).status_code == 200

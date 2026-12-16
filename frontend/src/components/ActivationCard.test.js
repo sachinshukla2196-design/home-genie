@@ -1,4 +1,5 @@
-import { cartActivationText, isInactiveHomeGenie, rupees } from "./ActivationCard";
+import { cartActivationText, hgProgramme, qualificationText, rupees } from "./ActivationCard";
+import { assessmentError } from "@/pages/admin/AdminActivations";
 import { journeySteps } from "./JourneyCard";
 import { promotionUrl } from "@/pages/Studio";
 
@@ -15,6 +16,7 @@ describe("activation explained before the purchase (single order of Rs 2,500 bef
   test("paise are shown as rupees", () => {
     expect(rupees(250000)).toBe("₹2,500");
     expect(rupees(199999)).toBe("₹1,999.99");
+    expect(rupees(314190)).toBe("₹3,141.90");     // never "₹3,141.9"
   });
 
   test("a cart below the minimum says how much more THIS order needs", () => {
@@ -27,12 +29,39 @@ describe("activation explained before the purchase (single order of Rs 2,500 bef
       .toBe('act.cart.meets {"amt":"₹2,500"}');
   });
 
-  test("nothing is shown when the rule does not apply (active HomeGenie, customer) or there is no answer", () => {
+  test("nothing is shown when the rule does not apply (qualified HomeGenie, customer) or there is no answer", () => {
     expect(cartActivationText(t, { applies: false, meets_minimum: false })).toBeNull();
     expect(cartActivationText(t, null)).toBeNull();
-    expect(isInactiveHomeGenie({ role: "distributor", status: "red" })).toBe(true);
-    expect(isInactiveHomeGenie({ role: "distributor", status: "green" })).toBe(false);
-    expect(isInactiveHomeGenie({ role: "customer", status: "customer" })).toBe(false);
+  });
+});
+
+describe("programme state from the server's user record (owner decisions 2026-12-15)", () => {
+  test("application -> approved -> qualified -> purchase-suspended", () => {
+    expect(hgProgramme({ role: "distributor", status: "red" })).toMatchObject({ isHg: true, approved: false, qualified: false, canShare: false });
+    expect(hgProgramme({ role: "distributor", status: "green" })).toMatchObject({ approved: true, qualified: false, canShare: false });
+    const q = { role: "distributor", status: "green", hg_qualification: { order_id: "o1", status: "provisional" } };
+    expect(hgProgramme(q)).toMatchObject({ qualified: true, canShare: true, suspended: false });
+    expect(hgProgramme({ ...q, hg_suspensions: { purchase: { since: "x" } } })).toMatchObject({ qualified: true, suspended: true });
+    expect(hgProgramme({ role: "distributor", status: "green", activation: { order_id: "old" } }).qualified).toBe(true);   // earlier rule
+    expect(hgProgramme({ role: "customer", status: "customer" })).toMatchObject({ isHg: false, approved: false, canShare: false });
+    expect(hgProgramme({ role: "distributor", status: "red", hg_qualification: { order_id: "o" } }).canShare).toBe(false);   // never without approval
+  });
+
+  test("the qualifying purchase line names the benefit state and the value excluding GST", () => {
+    expect(qualificationText(t, null)).toBeNull();
+    expect(qualificationText(t, { order_number: "HG-1", value_paise: 300000, status: "provisional", benefit: true }))
+      .toBe('act.q.benefit.provisional {"n":"HG-1","amt":"₹3,000"}');
+    expect(qualificationText(t, { order_number: "HG-1", value_paise: 300000, status: "returned", benefit: true }))
+      .toBe('act.q.benefit.returned {"n":"HG-1","amt":"₹3,000"}');
+    expect(qualificationText(t, { order_number: "HG-2", value_paise: 260000, status: "confirmed", benefit: false }))
+      .toBe('act.q.noBenefit.confirmed {"n":"HG-2","amt":"₹2,600"}');
+  });
+
+  test("the admin's assessment note has the same limits as the server", () => {
+    expect(assessmentError("")).toMatch(/at least 10/);
+    expect(assessmentError("   short   ")).toMatch(/at least 10/);
+    expect(assessmentError("Identity checked and suitable.")).toBe("");
+    expect(assessmentError("x".repeat(1001))).toMatch(/at most 1000/);
   });
 });
 
