@@ -86,9 +86,13 @@ async def catalogue(user: dict = Depends(get_current_user)):
     items = await db.reward_items.find({"status": {"$in": list(SHOWN)}}, {"_id": 0}).sort([("points_required", 1), ("name", 1)]).to_list(200)
     w = await get_or_create_wallet(user["id"]) if user.get("role") == "distributor" else None
     pp = await _point_paise()
+    from hg_programme import compliance_suspended, money_out_block, purchase_suspended
     enabled = await redemption_enabled()
+    # Phase 5 demo finding: say up front that redemption is paused (instead of offering the button and refusing afterwards)
+    paused = bool(money_out_block(user))
     return {"items": [_member_view(i) for i in items], "redemption_enabled": enabled, "note": None if enabled else OFF_NOTE,
-            "can_redeem": enabled and is_commission_eligible(user),
+            "can_redeem": enabled and is_commission_eligible(user) and not paused,
+            "paused": {"compliance": compliance_suspended(user), "purchase": purchase_suspended(user)} if paused else None,
             "points_available": (w["available_balance_paise"] // pp) if w else 0, "point_value_paise": pp,
             "rules": "Every redemption is reviewed by our team. Your points are set aside when you ask and used only when the "
                      "reward is handed over; if it is not approved, they come back to you. Items marked 'Planned' are shown "

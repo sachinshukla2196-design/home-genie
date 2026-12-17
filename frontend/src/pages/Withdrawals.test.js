@@ -69,4 +69,12 @@ describe("financial dashboard (figures come from the server's journal)", () => {
     expect(g[4][1].find(([l]) => l === "Collection-agent expenses")[1]).toBeNull();
     expect(dashboardGroups(null)).toEqual([]);
   });
+  test("withdrawals: sent to the bank, returned by the bank, and the net paid (Rs 900 sent - Rs 400 returned = Rs 500)", () => {
+    const d = { collections: {}, vendor: {}, admin_income: {}, profit: {}, position_at_end: {},
+      homegenie: { withdrawals_paid_paise: 90000, withdrawals_failed_paise: 40000 } };
+    const hg = Object.fromEntries(dashboardGroups(d).find(([t]) => t === "HomeGenies")[1]);
+    expect(hg["Withdrawals sent to the bank"]).toBe(90000);
+    expect(hg["Returned by the bank (payout failed)"]).toBe(40000);
+    expect(hg["Withdrawals paid (net)"]).toBe(50000);
+  });
 });

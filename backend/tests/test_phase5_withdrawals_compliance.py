@@ -196,6 +196,9 @@ def test_compliance_suspension_holds_money_but_keeps_sharing_and_only_an_admin_r
     _run(c, lambda: db.business_settings.update_one({"id": "business_settings"}, {"$set": {"rewards_redemption_enabled": True}}))
     red = c.post("/api/rewards/redeem", json={"item_id": "any", "idempotency_key": new_id()}, headers=_hdr("hg5"))
     assert red.status_code == 403 and "compliance review" in red.text, red.text     # refused for the suspension, before the item
+    cat = c.get("/api/rewards/catalogue", headers=_hdr("hg5")).json()               # and the catalogue says so up front
+    assert cat["can_redeem"] is False and cat["paused"] == {"compliance": True, "purchase": False}
+    assert "reason" not in str(cat["paused"]) and "evidence" not in str(cat["paused"])
     # rejecting the open request is still allowed (it returns her money to available)
     assert _review(c, "fin1", open_wd["id"], "reject", "Held during the compliance review").json()["status"] == "rejected"
     # sharing continues: she is still a qualified HG, links still work

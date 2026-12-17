@@ -192,7 +192,7 @@ export const vendorPanel = {
     "vx.fin.type": "Type", "vx.fin.ledger": "Ledger", "vx.fin.immutable": "Entries are never edited or deleted. A correction is a new entry that points to the one it fixes.", "vx.fin.noEntries": "No ledger entries yet.", "vx.fin.noEntriesDesc": "Entries appear when a customer's payment is confirmed.",
     "vx.fin.number": "Settlement", "vx.fin.reference": "Payment reference", "vx.fin.settlements": "Settlements", "vx.fin.settleReadonly": "Settlements are created and paid by HOME GENIES. You cannot approve or mark your own settlement as paid.",
     "vx.fin.noSettlements": "No settlements yet.", "vx.fin.noSettlementsDesc": "Settlements start after HOME GENIES approves the settlement policy.", "vx.fin.statement": "Statement", "vx.fin.statementHelp": "Download your ledger as a CSV file with exact amounts.", "vx.fin.downloadCsv": "Download CSV",
-    "vx.led.SALE_COLLECTED": "Sale collected", "vx.led.SALE_REVERSAL": "Sale taken back", "vx.led.REFUND": "Refund share", "vx.led.ADJUSTMENT": "Adjustment", "vx.led.SETTLEMENT_PAID": "Settlement paid",
+    "vx.led.SALE_COLLECTED": "Sale collected", "vx.led.SALE_REVERSAL": "Sale taken back", "vx.led.REFUND": "Refund share", "vx.led.ADJUSTMENT": "Adjustment", "vx.led.SETTLEMENT_PAID": "Settlement paid", "vx.led.COMMISSION": "Platform commission",
     "vx.set.requested": "Requested", "vx.set.approved": "Approved", "vx.set.paid": "Paid", "vx.set.rejected": "Rejected", "vx.set.failed": "Failed",
 
     "vx.cod.sub": "Cash on delivery: delivered orders and whether the cash has been confirmed.", "vx.cod.awaitingCash": "Delivered, cash not confirmed", "vx.cod.overdue": "Overdue", "vx.cod.discrepancy": "Amount mismatch",
@@ -415,7 +415,7 @@ export const vendorPanel = {
     "vx.fin.type": "प्रकार", "vx.fin.ledger": "खाता बही", "vx.fin.immutable": "प्रविष्टियाँ कभी बदली या हटाई नहीं जातीं। सुधार एक नई प्रविष्टि होती है जो ठीक की गई प्रविष्टि की ओर इशारा करती है।", "vx.fin.noEntries": "अभी कोई प्रविष्टि नहीं।", "vx.fin.noEntriesDesc": "ग्राहक का भुगतान पक्का होने पर प्रविष्टियाँ दिखती हैं।",
     "vx.fin.number": "निपटान", "vx.fin.reference": "भुगतान संदर्भ", "vx.fin.settlements": "निपटान", "vx.fin.settleReadonly": "निपटान HOME GENIES बनाता और चुकाता है। आप अपना निपटान स्वीकृत या भुगतान हुआ चिह्नित नहीं कर सकते।",
     "vx.fin.noSettlements": "अभी कोई निपटान नहीं।", "vx.fin.noSettlementsDesc": "HOME GENIES के निपटान नीति मंज़ूर करने के बाद निपटान शुरू होते हैं।", "vx.fin.statement": "विवरण", "vx.fin.statementHelp": "अपनी खाता बही सटीक राशियों के साथ CSV फ़ाइल में डाउनलोड करें।", "vx.fin.downloadCsv": "CSV डाउनलोड करें",
-    "vx.led.SALE_COLLECTED": "बिक्री प्राप्त", "vx.led.SALE_REVERSAL": "बिक्री वापस", "vx.led.REFUND": "रिफ़ंड हिस्सा", "vx.led.ADJUSTMENT": "समायोजन", "vx.led.SETTLEMENT_PAID": "निपटान चुकाया",
+    "vx.led.SALE_COLLECTED": "बिक्री प्राप्त", "vx.led.SALE_REVERSAL": "बिक्री वापस", "vx.led.REFUND": "रिफ़ंड हिस्सा", "vx.led.ADJUSTMENT": "समायोजन", "vx.led.SETTLEMENT_PAID": "निपटान चुकाया", "vx.led.COMMISSION": "प्लेटफ़ॉर्म कमीशन",
     "vx.set.requested": "अनुरोधित", "vx.set.approved": "स्वीकृत", "vx.set.paid": "चुकाया गया", "vx.set.rejected": "अस्वीकृत", "vx.set.failed": "विफल",
 
     "vx.cod.sub": "कैश ऑन डिलीवरी: डिलीवर हुए ऑर्डर और नकद की पुष्टि हुई या नहीं।", "vx.cod.awaitingCash": "डिलीवर, नकद की पुष्टि नहीं", "vx.cod.overdue": "देरी से", "vx.cod.discrepancy": "राशि में अंतर",

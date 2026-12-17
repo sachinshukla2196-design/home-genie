@@ -9,7 +9,7 @@ import { API, apiError } from "@/lib/api";
 import { Field, Money, Pill, ResponsiveTable, StateBlock, downloadCsv, fmtDateTime, useAction, usePaged } from "@/components/vendor/kit";
 
 const TABS = ["overview", "ledger", "settlements", "statements"];
-const LEDGER_TYPES = ["", "SALE_COLLECTED", "SALE_REVERSAL", "REFUND", "ADJUSTMENT", "SETTLEMENT_PAID"];
+const LEDGER_TYPES = ["", "SALE_COLLECTED", "SALE_REVERSAL", "COMMISSION", "REFUND", "ADJUSTMENT", "SETTLEMENT_PAID"];
 const ST_TONE = { requested: "warn", approved: "info", paid: "ok", rejected: "muted", failed: "bad" };
 const SELECT = "h-10 rounded-full bg-white/5 px-4 text-sm text-ink ring-1 ring-white/15";
 

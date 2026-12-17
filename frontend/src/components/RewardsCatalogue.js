@@ -17,6 +17,7 @@ const newKey = () => (window.crypto?.randomUUID ? window.crypto.randomUUID() : `
 
 /** Why an item cannot be requested right now, or null if it can (pure, unit-tested). */
 export function blockReason(item, cat) {
+  if (cat?.paused) return "paused";
   if (!cat?.can_redeem) return cat?.redemption_enabled ? "inactive" : "off";
   if (item.status === "planned") return "planned";
   if (item.status !== "available") return "unavailable";
@@ -61,6 +62,13 @@ export function RewardsCatalogue() {
         {items.length === 0 ? <p className="mt-1.5 text-sm text-muted2" data-testid="rewards-catalog-notice">{t("rw.catalog.d")}</p> : (
           <>
             {!cat.redemption_enabled && <p className="mt-1.5 rounded-xl bg-hg-gold/10 p-3 text-sm text-ink" role="status" data-testid="rewards-off">{t("rwc.off")}</p>}
+            {cat.redemption_enabled && cat.paused && (
+              <div className="mt-1.5 space-y-1 rounded-xl bg-hg-gold/10 p-3 text-sm text-ink" role="status" data-testid="rewards-paused">
+                <p className="font-medium">{t("rwc.paused")}</p>
+                {cat.paused.purchase && <p>{t("withdraw.paused.purchase")}</p>}
+                {cat.paused.compliance && <p data-testid="rewards-paused-compliance">{t("withdraw.paused.compliance")}</p>}
+              </div>
+            )}
             <p className="mt-2 text-sm text-muted2">{t("rwc.rules")}</p>
             <p className="mt-2 text-sm font-medium text-ink" data-testid="rewards-my-points">{t("rwc.yourPoints", { n: num(cat.points_available) })}</p>
             <ul className="mt-4 grid gap-3 sm:grid-cols-2">

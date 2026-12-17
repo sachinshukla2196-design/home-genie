@@ -31,6 +31,10 @@ describe("reward redemption is decided by the server's catalogue answer (never b
     expect(blockReason(item, null)).toBe("off");
   });
 
+  test("a suspended HomeGenie sees 'paused' before anything else (no request button)", () => {
+    expect(blockReason(item, { ...open, can_redeem: false, paused: { compliance: true, purchase: false } })).toBe("paused");
+  });
+
   test("planned, unavailable and out-of-stock items can never be requested", () => {
     expect(blockReason({ ...item, status: "planned" }, open)).toBe("planned");
     expect(blockReason({ ...item, status: "draft" }, open)).toBe("unavailable");

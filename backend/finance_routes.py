@@ -66,6 +66,14 @@ async def vendor_ledger(type: Optional[str] = None, page: int = 1, page_size: in
     q = {"vendor_id": user["_vendor"]["id"], **({"type": type} if type else {})}
     total = await db.vendor_ledger.count_documents(q)
     rows = await db.vendor_ledger.find(q, {"_id": 0}).sort("posted_at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    # Phase 5 demo finding: commission rows carry only the order id, so the vendor saw an internal id fragment. Show the order
+    # number (read only; the ledger rows themselves are never changed).
+    missing = list({r["order_id"] for r in rows if r.get("order_id") and not (r.get("meta") or {}).get("order_number")})
+    numbers = {o["id"]: o.get("order_number") async for o in db.orders.find({"id": {"$in": missing}}, {"_id": 0, "id": 1, "order_number": 1})} \
+        if missing else {}
+    for r in rows:
+        if r.get("order_id") in numbers and numbers[r["order_id"]]:
+            r["meta"] = {**(r.get("meta") or {}), "order_number": numbers[r["order_id"]]}
     return {"items": [_money_view(r) for r in rows], **page_meta(total, page, page_size)}
 
 
@@ -836,7 +844,8 @@ async def finance_dashboard(date_from: Optional[str] = None, date_to: Optional[s
     synced = await journal.sync()
     out = await journal.summary(date_from, date_to)
     rec = await journal.reconcile()
-    out["reconciliation"] = {"ok": rec["ok"], "issue_count": rec["issue_count"], "issues": rec["issues"][:20]}
+    out["reconciliation"] = {"ok": rec["ok"], "issue_count": rec["issue_count"], "issues": rec["issues"][:20],
+                             "clearing_paise": rec["unallocated_collections_paise"], "clearing_explained": rec["clearing_explained"][:50]}
     out["sync"] = {"posted": synced["posted"], "errors": len(synced["errors"])}
     return out
 
@@ -854,13 +863,17 @@ def _dashboard_rows(d: dict) -> list:
         ["HomeGenie 30% personal purchase benefit (net)", rupees(hg["purchase_benefit_net_paise"])],
         ["Legacy commission (net)", rupees(hg["legacy_commission_net_paise"])], ["Manual HomeGenie credits", rupees(hg["manual_credits_paise"])],
         ["HomeGenie earnings reversed", rupees(hg["reversed_paise"])], ["HomeGenie earnings released", rupees(hg["released_paise"])],
-        ["HomeGenie pending at end", rupees(hg["pending_at_end_paise"])], ["HomeGenie held for withdrawals at end", rupees(hg["held_for_withdrawal_at_end_paise"])],
-        ["HomeGenie available at end", rupees(hg["available_at_end_paise"])], ["HomeGenie withdrawals paid", rupees(hg["withdrawals_paid_paise"])],
-        ["HomeGenie payouts failed (returned)", rupees(hg["withdrawals_failed_paise"])],
+        ["HomeGenie pending at end", rupees(hg["pending_at_end_paise"])], ["HomeGenie held for open withdrawal and reward requests", rupees(hg["held_for_withdrawal_at_end_paise"])],
+        ["HomeGenie available at end", rupees(hg["available_at_end_paise"])],
+        ["HomeGenie withdrawals sent to the bank", rupees(hg["withdrawals_paid_paise"])],
+        ["HomeGenie withdrawals returned by the bank (payout failed)", rupees(hg["withdrawals_failed_paise"])],
+        ["HomeGenie withdrawals paid (net)", rupees(hg["withdrawals_paid_paise"] - hg["withdrawals_failed_paise"])],
         ["Collection-agent expenses", "not recorded yet (COD agent model pending)"],
         ["Revenue", rupees(pr["revenue_paise"])], ["Expenses", rupees(pr["expenses_paise"])], ["Profit / (loss)", rupees(pr["net_paise"])],
         ["Assets at end", rupees(pos["assets_paise"])], ["Liabilities at end", rupees(pos["liabilities_paise"])],
         ["Net financial position", rupees(pos["net_paise"])], ["Collections not yet allocated", rupees(pos["unallocated_collections_paise"])],
+        *[[f"  held for customer refund - order {r.get('order_number') or r['order_id']}", rupees(r["balance_paise"])]
+          for r in d["reconciliation"].get("clearing_explained", [])],
         ["Journal balanced", "yes" if d["balanced"] else "NO"],
         ["Reconciled to source records", "yes" if d["reconciliation"]["ok"] else f"NO - {d['reconciliation']['issue_count']} issue(s)"],
     ]

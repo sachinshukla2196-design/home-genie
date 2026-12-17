@@ -345,8 +345,38 @@ async def reconcile() -> dict:
     if missing:
         issues.append({"check": "collections_missing", "orders": missing})
     clearing = next(r for r in tb["accounts"] if r["account"] == "clearing:orders")["balance_paise"]
+    # Phase 5 demo correction: every rupee left in order clearing must be explained per order, or it is an issue.
+    explained, unexplained = await _explain_clearing()
+    issues.extend({"check": "clearing_unexplained", **row} for row in unexplained)
     return {"ok": not issues, "issues": issues[:200], "issue_count": len(issues), "balanced": tb["balanced"], "entries": tb["entries"],
-            "unallocated_collections_paise": clearing}
+            "unallocated_collections_paise": clearing, "clearing_explained": explained[:200]}
+
+
+async def _explain_clearing() -> tuple:
+    """Money still held in order clearing, per order. It is collected from the customer but neither allocated to a vendor nor
+    refunded. The only legitimate reason is an OPEN refund case for that order (the money is owed back to the customer).
+    Returns (explained rows, unexplained rows)."""
+    from returns_routes import OPEN_CASE_STATES
+    bal: dict = {}
+    async for e in db.journal_entries.find({"lines.account": "clearing:orders"}, {"lines": 1}):
+        for ln in e["lines"]:
+            if ln["account"] == "clearing:orders":
+                bal[ln.get("party")] = bal.get(ln.get("party"), 0) + ln["credit"] - ln["debit"]
+    explained, unexplained = [], []
+    for oid, b in sorted(bal.items(), key=lambda kv: str(kv[0])):
+        if not b:
+            continue
+        o = await db.orders.find_one({"id": oid}, {"_id": 0, "order_number": 1, "status": 1}) or {}
+        row = {"order_id": oid, "order_number": o.get("order_number"), "order_status": o.get("status"), "balance_paise": b}
+        open_cases = await db.refund_cases.find({"order_id": oid, "status": {"$in": OPEN_CASE_STATES}},
+                                                {"_id": 0, "id": 1, "status": 1, "kind": 1, "amount_paise": 1}).to_list(20)
+        owed = sum(int(cs.get("amount_paise") or 0) for cs in open_cases)
+        if b > 0 and open_cases and owed >= b:
+            explained.append({**row, "reason": "owed_to_customer_refund_case_open",
+                              "refund_cases": [{"id": cs["id"], "status": cs["status"], "kind": cs.get("kind")} for cs in open_cases]})
+        else:
+            unexplained.append({**row, "open_refund_paise": owed})
+    return explained, unexplained
 
 
 # ------------------------------------------------------------------------------------------------ financial dashboard

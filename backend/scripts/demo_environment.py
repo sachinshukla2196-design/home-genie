@@ -320,6 +320,12 @@ def seed():
                                            {"sku": "KSH-KURT-005-L", "attributes": {"size": "L"}, "stock": 4}]})
     P["org"] = product("v1", {"sku": "KSH-ORGZ-006", "name": "Organza Party Wear Saree", "mrp": 4599, "selling_price": 3899, "stock": 0,
                               "category": "Sarees", "description": "Sheer organza with sequin work (currently out of stock).", "images": ["/brand/pillar-sarees.jpg"]})
+    # Phase 5 demo: Rs 2,625 including 5 % GST = exactly Rs 2,500 excluding GST, so the 30 % benefit is exactly Rs 750 and the
+    # 10 % sharing commission exactly Rs 250 (the threshold is on the value EXCLUDING GST)
+    P["mys"] = product("v1", {"sku": "KSH-MYSR-009", "name": "Mysore Silk Saree — Classic Zari Border", "mrp": 3199, "selling_price": 2625,
+                              "gst_percent": 5, "stock": 30, "category": "Sarees",
+                              "description": "Pure Mysore crepe silk with a classic gold zari border. 6.3 m with blouse piece.",
+                              "images": ["/brand/pillar-sarees.jpg"], "attributes": {"fabric": "Pure silk", "weave_style": "Mysore crepe", "length_m": 6.3}})
     product("v1", {"sku": "KSH-PAIT-007", "name": "Paithani Silk Saree (awaiting review)", "mrp": 12999, "selling_price": 10999, "stock": 6,
                    "category": "Sarees", "description": "Peacock-motif Paithani — submitted, waiting for admin review.", "images": ["/brand/pillar-sarees.jpg"]}, approve=False)
     product("v1", {"sku": "KSH-MISC-008", "name": "Silk Saree Cover Bag", "mrp": 499, "selling_price": 399, "stock": 20,
@@ -419,6 +425,31 @@ def seed():
                [{"product_id": D["gentle-face-cleanser"]["id"], "quantity": 1}, {"product_id": D["kitchen-storage-set"]["id"], "quantity": 1}])
     pay("sunita", s1["id"], f"DEMOUPI{s1['order_number']}")
     fulfil("v5", s1["id"], ["accepted", "packed", "dispatched", "delivered"])
+    # ---------------- PHASE 5 FINANCIAL DEMO, part 1 (release window 0 -> these earnings are RELEASED by the job below)
+    # P5-1: Sneha is approved, then makes her first qualifying purchase: 1 x Rs 2,625 saree = Rs 2,500 excl. GST -> 30 % = Rs 750
+    g["sneha"] = register_genie("sneha", "Sneha Kapoor", "9840000107", "sneha@demo.homegenies.test", "", PW["genie"])
+    addr_s = {"full_name": "Sneha Kapoor", "mobile": "9840000107", "line1": "D-402, Prestige Shantiniketan", "city": "Bengaluru",
+              "state": "Karnataka", "pincode": "560048"}
+    act["sneha"] = activate("sneha", addr_s, [{"product_id": P["mys"]["id"], "quantity": 1}])
+    fulfil("v1", act["sneha"]["id"], ["accepted", "packed", "dispatched", "delivered"])
+    # P5-2: a customer buys the same saree through Sneha's link -> 10 % of Rs 2,500 excl. GST = Rs 250
+    link_s = ok(c.post("/api/homegenie/links", headers=H("sneha"), json={"product_id": P["mys"]["id"]}), "sneha link")["link"]
+    register_genie("vikram", "Vikram Singh", "9810000109", "vikram@demo.homegenies.test", "", PW["customer"], account_type="customer")
+    account("Customer / Shop", "Customer — Vikram Singh (bought through Sneha's link: Rs 250 released)", "customer (buyer)", "9810000109",
+            PW["customer"], "/login")
+    addr_v = {"full_name": "Vikram Singh", "mobile": "9810000109", "line1": "17, Koramangala 5th Block", "city": "Bengaluru",
+              "state": "Karnataka", "pincode": "560095"}
+    seen_v = ok(c.post(f"/api/marketing/visit/{link_s['code']}", headers=H("vikram"), json={"visitor": "demo-vikram"}), "vikram opens sneha's link")
+    p52 = ok(c.post("/api/orders", headers=H("vikram"), json={"items": [{"product_id": P["mys"]["id"], "quantity": 1}], "address": addr_v,
+                                                              "payment_method": "online", "attribution_token": seen_v["referral"]["token"]}), "vikram order")
+    pay("vikram", p52["id"], f"DEMOUPI{p52['order_number']}")
+    fulfil("v1", p52["id"], ["accepted", "packed", "dispatched", "delivered"])
+    # P5-3: Kavya qualifies the same way (Rs 750 released); she is put under compliance review later in the seed
+    g["kavya"] = register_genie("kavya", "Kavya Reddy", "9840000108", "kavya@demo.homegenies.test", "", PW["genie"])
+    addr_k = {"full_name": "Kavya Reddy", "mobile": "9840000108", "line1": "8-2-293, Road No. 12, Banjara Hills", "city": "Hyderabad",
+              "state": "Telangana", "pincode": "500034"}
+    act["kavya"] = activate("kavya", addr_k, [{"product_id": P["mys"]["id"], "quantity": 1}])
+    fulfil("v1", act["kavya"]["id"], ["accepted", "packed", "dispatched", "delivered"])
     release_commissions("phaseA")
     ok(c.put("/api/admin/settings", headers=H("super"), json={"return_window_days": 7, "return_window_reason": "Demo database only: restore the 7-day window"}), "window back to 7")
     ok(c.put("/api/admin/returns/policy", headers=H("super"), json={**ret_keep, "window_days": int(ret_pol.get("window_days") or 7),
@@ -459,9 +490,52 @@ def seed():
     b8 = order("neha", {**ADDR["Rohit"], "full_name": "Neha Gupta", "mobile": "9840000104"}, [{"product_id": P["ubt"]["id"], "quantity": 1}])
     pay("neha", b8["id"], f"DEMOUPI{b8['order_number']}")                                      # new HomeGenie's own small purchase
     order("imran", ADDR["Imran"], [{"product_id": P["kss"]["id"], "quantity": 1}], seller=pr)  # awaiting payment (online, unpaid)
+    # ---------------- PHASE 5 FINANCIAL DEMO, part 2 (7-day window -> these earnings stay PENDING)
+    # P5-4: a second customer buys through Sneha's link, delivered inside the return window -> Rs 250 PENDING
+    register_genie("pallavi", "Pallavi Deshmukh", "9810000110", "pallavi@demo.homegenies.test", "", PW["customer"], account_type="customer")
+    account("Customer / Shop", "Customer — Pallavi Deshmukh (bought through Sneha's link: Rs 250 pending)", "customer (buyer)", "9810000110",
+            PW["customer"], "/login")
+    seen_pl = ok(c.post(f"/api/marketing/visit/{link_s['code']}", headers=H("pallavi"), json={"visitor": "demo-pallavi"}), "pallavi opens sneha's link")
+    p54 = ok(c.post("/api/orders", headers=H("pallavi"), json={
+        "items": [{"product_id": P["mys"]["id"], "quantity": 1}], "payment_method": "online", "attribution_token": seen_pl["referral"]["token"],
+        "address": {"full_name": "Pallavi Deshmukh", "mobile": "9810000110", "line1": "Flat 12, Shivaji Nagar", "city": "Pune",
+                    "state": "Maharashtra", "pincode": "411005"}}), "pallavi order")
+    pay("pallavi", p54["id"], f"DEMOUPI{p54['order_number']}")
+    fulfil("v1", p54["id"], ["accepted", "packed", "dispatched", "delivered"])
+    # P5-5: Nisha qualifies with the Rs 2,625 saree, delivered inside the window -> her Rs 750 benefit is PROVISIONAL / pending
+    g["nisha"] = register_genie("nisha", "Nisha Bansal", "9840000109", "nisha@demo.homegenies.test", "", PW["genie"])
+    act["nisha"] = activate("nisha", {"full_name": "Nisha Bansal", "mobile": "9840000109", "line1": "House 221, Sector 15", "city": "Chandigarh",
+                                      "state": "Chandigarh", "pincode": "160015"}, [{"product_id": P["mys"]["id"], "quantity": 1}])
+    fulfil("v1", act["nisha"]["id"], ["accepted", "packed", "dispatched", "delivered"])
+    # P5-6: Ritu's qualifying purchase is paid, the vendor cannot supply it and finance refunds it -> 30 % reversed in full and a
+    #       PURCHASE-RELATED SUSPENSION stays on (no replacement purchase yet): links work, withdrawals are paused
+    g["ritu"] = register_genie("ritu", "Ritu Malhotra", "9840000110", "ritu@demo.homegenies.test", "", PW["genie"])
+    act["ritu"] = activate("ritu", {"full_name": "Ritu Malhotra", "mobile": "9840000110", "line1": "B-9, Civil Lines", "city": "Jaipur",
+                                    "state": "Rajasthan", "pincode": "302006"}, [{"product_id": P["mys"]["id"], "quantity": 1}])
+    fulfil("v1", act["ritu"]["id"], ["rejected"])
+    case_r = run(lambda: db.refund_cases.find_one({"order_id": act["ritu"]["id"]}, {"_id": 0}))
+    ok(c.post(f"/api/admin/refund-cases/{case_r['id']}/action", headers=H("accounts"), json={"action": "initiate", "method": "manual"}),
+       "ritu refund initiate")
+    ok(c.post(f"/api/admin/refund-cases/{case_r['id']}/action", headers=H("super"), json={
+        "action": "confirm", "reference": f"DEMOREF{act['ritu']['order_number']}", "confirmation_type": "manual_reconciliation",
+        "note": "Demo only: simulated refund, no money moved"}), "ritu refund confirm")
+    # P5-7: Swati is approved but her only purchase (Rs 1,199 incl. GST) is below Rs 2,500 excl. GST -> approved, NOT qualified
+    g["swati"] = register_genie("swati", "Swati Joshi", "9840000111", "swati@demo.homegenies.test", "", PW["genie"])
+    approve_hg("swati")
+    sw = order("swati", {"full_name": "Swati Joshi", "mobile": "9840000111", "line1": "14, Ashok Nagar", "city": "Indore",
+                         "state": "Madhya Pradesh", "pincode": "452001"}, [{"product_id": P["cot"]["id"], "quantity": 1}])
+    pay("swati", sw["id"], f"DEMOUPI{sw['order_number']}")
+    for key, label in (("sneha", "Home Genie 7 — Sneha Kapoor (PHASE 5 FINANCE DEMO: Rs 750 benefit + Rs 250 commissions, withdrawals)"),
+                       ("kavya", "Home Genie 8 — Kavya Reddy (COMPLIANCE SUSPENDED: withdrawals and rewards blocked)"),
+                       ("nisha", "Home Genie 9 — Nisha Bansal (qualified, Rs 750 benefit PENDING in the return window)"),
+                       ("ritu", "Home Genie 10 — Ritu Malhotra (PURCHASE SUSPENDED: qualifying purchase refunded)"),
+                       ("swati", "Home Genie 11 — Swati Joshi (approved, NOT yet qualified: purchase below Rs 2,500 excl. GST)")):
+        account("Home Genies", label, "distributor (HomeGenie)", g[key]["mobile"], PW["genie"], "/login")
 
     # ---------------- wallets: KYC, withdrawals (approver != payer)
-    for key, pan_, acct in (("meera", "AAAPI1111A", "11112222333301"), ("anita", "AAAPV2222B", "11112222333302"), ("priya", "AAAPS3333C", "11112222333303")):
+    for key, pan_, acct in (("meera", "AAAPI1111A", "11112222333301"), ("anita", "AAAPV2222B", "11112222333302"), ("priya", "AAAPS3333C", "11112222333303"),
+                            ("sneha", "AAAPK4444D", "11112222333304"), ("kavya", "AAAPR5555E", "11112222333305"),
+                            ("nisha", "AAAPB6666F", "11112222333306"), ("ritu", "AAAPM7777G", "11112222333307")):
         ok(c.post("/api/kyc", headers=H(key), json={"pan": pan_, "aadhaar": "123412341234", "account_holder_name": g[key]["full_name"],
                                                       "bank_account": acct, "ifsc": "SBIN0000001", "bank_name": "State Bank of India"}), f"kyc {key}")
         ok(c.put(f"/api/admin/kyc/{g[key]['id']}", headers=H("admin"), json={"action": "verify"}), f"verify kyc {key}")
@@ -475,6 +549,25 @@ def seed():
         ok(c.post("/api/withdrawals", headers=H("priya"), json={"amount": 100}), "priya withdrawal (left requested)")
     else:
         REPORT["notes"].append(f"Priya's available balance {wal['priya'].get('available_balance')} < 100: no withdrawal request created")
+    # P5-8: Sneha's withdrawals (Rs 750 benefit + Rs 250 commission released = Rs 1,000 available). No minimum amount. Approver != payer.
+    def wd(amount):
+        return ok(c.post("/api/withdrawals", headers=H("sneha"), json={"amount": amount}), f"sneha withdrawal {amount}")
+
+    def review(w, action, who, **extra):
+        return ok(c.put(f"/api/admin/withdrawals/{w['id']}", headers=H(who), json={"action": action, **extra}), f"withdrawal {action}")
+    w_fail = wd(400)                                                   # requested -> approved -> paid -> the bank returned it
+    review(w_fail, "approve", "accounts", note="KYC and bank account verified (demo)")
+    review(w_fail, "mark_paid", "super", note="NEFT sent (demo)", payout_reference=f"DEMOUTR{w_fail['id'][:8].upper()}")
+    review(w_fail, "mark_failed", "accounts", note="Bank returned the transfer: beneficiary account closed (demo)")
+    w_rej = wd(200)                                                    # rejected with the written reason she sees
+    review(w_rej, "reject", "accounts", note="Bank account name on the request does not match the verified KYC name (demo)")
+    w_paid = wd(300)                                                   # paid and final
+    review(w_paid, "approve", "accounts", note="KYC and bank account verified (demo)")
+    review(w_paid, "mark_paid", "super", note="NEFT sent (demo)", payout_reference=f"DEMOUTR{w_paid['id'][:8].upper()}")
+    w_appr = wd(150)                                                   # approved, waiting for a second finance user to pay it
+    review(w_appr, "approve", "accounts", note="KYC and bank account verified (demo)")
+    REPORT["phase5_withdrawals"] = {"failed_payout": w_fail["request_number"], "rejected": w_rej["request_number"],
+                                    "paid": w_paid["request_number"], "approved_awaiting_payout": w_appr["request_number"]}
 
     # ---------------- vendor finance: settlement policy, one PAID settlement (V2) and one REQUESTED settlement (V1)
     ok(c.put("/api/admin/finance/policy", headers=H("accounts"), json={"active": True, "require_dual_approval": True, "min_settlement": 0,
@@ -493,6 +586,26 @@ def seed():
        "v1 settlement")
     ok(c.put("/api/admin/returns/policy", headers=H("super"), json={**keep, "window_days": int(pol.get("window_days") or 7),
                                                                      "reason": "Demo database only: restore the return window"}), "returns window back")
+
+    # ---------------- PHASE 5 FINANCIAL DEMO, part 3: manual money needs evidence and a SUPER ADMIN checker (maker != checker)
+    def approve(appr, who, note):
+        return ok(c.post(f"/api/admin/finance/approvals/{appr['approval']['id']}/approve", headers=H(who), json={"note": note}), "approve")
+    mc1 = ok(c.post("/api/admin/wallet/credit", headers=H("accounts"), json={
+        "distributor_id": g["sneha"]["distributor_id"], "amount": 100, "request_id": f"{BATCH}-mc1",
+        "reason": "Goodwill credit: customer order delivered 6 days late (demo)", "evidence": "Support ticket DEMO-TKT-1042"}), "manual credit 1")
+    approve(mc1, "super", "Checked the ticket and the delivery delay (demo)")
+    mc2 = ok(c.post("/api/admin/wallet/credit", headers=H("accounts"), json={
+        "distributor_id": g["nisha"]["distributor_id"], "amount": 75, "request_id": f"{BATCH}-mc2",
+        "reason": "Goodwill credit: damaged packaging on delivery (demo)", "evidence": "Support ticket DEMO-TKT-1057 with photo"}), "manual credit 2")
+    va1 = ok(c.post(f"/api/admin/finance/vendors/{v1id}/adjustments", headers=H("accounts"), json={
+        "amount": 250, "reason": "Reimbursement: return pickup courier charge paid by the vendor (demo)", "idempotency_key": f"{BATCH}-va1",
+        "evidence": "Courier invoice DEMO-INV-5531"}), "vendor adjustment 1")
+    approve(va1, "super", "Courier invoice checked (demo)")
+    va2 = ok(c.post(f"/api/admin/finance/vendors/{v2id}/adjustments", headers=H("accounts"), json={
+        "amount": -120, "reason": "Recovery: one floor cleaner short-shipped on a delivered order (demo)", "idempotency_key": f"{BATCH}-va2",
+        "evidence": "Customer complaint DEMO-TKT-1063 and packing photo"}), "vendor adjustment 2")
+    REPORT["phase5_approvals"] = {"credit_approved": mc1["approval"]["id"], "credit_pending": mc2["approval"]["id"],
+                                  "vendor_adjustment_approved": va1["approval"]["id"], "vendor_adjustment_pending": va2["approval"]["id"]}
 
     # ---------------- support ticket (vendor 1) with an admin reply
     t = ok(c.post("/api/vendor/support/tickets", headers=H("v1"), json={"category": "settlement", "subject": "When will my first settlement be paid?",
@@ -546,6 +659,17 @@ def seed():
         "product_ids": [], "discount": {"kind": "percent", "percent": 10, "max_discount_paise": 20000}, "vendor_funding_pct": 100,
         "funding_note": "Demo: the vendor funds the whole discount", "starts_at": start.isoformat(), "ends_at": end.isoformat()}), "vendor proposal")
     ok(c.post(f"/api/vendor/promotions/{vp['id']}/submit", headers=H("v5"), json={"version": vp["version"]}), "vendor proposal submit")
+    # ---------------- PHASE 5 FINANCIAL DEMO, part 4: compliance suspension (an Admin, with reason and evidence)
+    ok(c.post(f"/api/admin/homegenies/{g['kavya']['id']}/compliance-suspension", headers=H("admin"), json={
+        "reason": "Several orders from one address under different customer names: possible self-ordering (demo review)",
+        "evidence": ["Order address report DEMO-RPT-221", "Fraud review ticket DEMO-FR-014"]}), "kavya compliance suspension")
+    k_wd = c.post("/api/withdrawals", headers=H("kavya"), json={"amount": 100})
+    k_rd = c.post("/api/rewards/redeem", headers=H("kavya"), json={"item_id": demo_reward["id"], "idempotency_key": f"demo-{BATCH}-kavya"})
+    k_link = c.post("/api/homegenie/links", headers=H("kavya"), json={"product_id": P["mys"]["id"]})
+    REPORT["phase5_compliance"] = {"withdrawal_http": k_wd.status_code, "redemption_http": k_rd.status_code,
+                                   "link_still_works_http": k_link.status_code}
+    if k_wd.status_code != 403 or k_rd.status_code != 403 or k_link.status_code != 200:
+        raise SystemExit(f"FAILED: compliance suspension effects: {REPORT['phase5_compliance']} {k_wd.text[:200]} {k_rd.text[:200]}")
     # ---------------- DEMO SCENARIOS 15-20 (work order 2026-12-11 Part 10). Simulated (manual UPI demo reference) payments only.
     from hg_admin import state_of
     C = lambda q: run(lambda: db.commissions.find(q, {"_id": 0}).to_list(50))             # noqa: E731
@@ -652,6 +776,18 @@ def seed():
         "20_click_or_unpaid_no_commission": "Ravi opened Priya's link and left the order unpaid: nothing earned",
         "21_qualifying_purchase_refunded": "Lata's qualifying purchase was refunded: 30% reversed, withdrawals paused; her paid "
                                            "replacement purchase cleared the pause without a second 30%"}
+
+    # ---------------- PHASE 5: post everything to the central journal (the release job does this) and require a clean reconciliation
+    release_commissions("final")
+    import journal
+    run(journal.sync)
+    rec = run(journal.reconcile)
+    if not rec["ok"]:
+        raise SystemExit(f"FAILED: the demo books do not reconcile: {rec['issues'][:5]}")
+    sw_ = ok(c.get("/api/wallet", headers=H("sneha")), "sneha wallet")
+    REPORT["phase5_books"] = {"journal_entries": rec["entries"], "balanced": rec["balanced"], "reconciled": rec["ok"],
+                              "held_for_customer_refunds": [(r["order_number"], r["balance_paise"]) for r in rec["clearing_explained"]],
+                              "sneha_wallet": {k: sw_.get(k) for k in ("available_balance", "pending_balance", "total_earned", "total_withdrawn")}}
 
     # ---------------- tag everything as this demo batch
     async def tag():

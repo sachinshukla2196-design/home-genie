@@ -2,7 +2,8 @@
 # HOME GENIES — run the LOCAL DEMO website against the isolated demo database (work order 2026-12-11, Part 4 / Part 15-H).
 #
 #   bash backend/scripts/run_local_demo.sh seed       build (or rebuild) the demo data in hg_local_demo_test   (~1-2 min)
-#   bash backend/scripts/run_local_demo.sh verify     print what is in the demo database (products per category, accounts, ...)
+#   bash backend/scripts/run_local_demo.sh verify     print what is in the demo database (products per category, accounts, ...) and
+#                                                     check every Phase 5 financial demo figure (read only; exit 1 on a difference)
 #   bash backend/scripts/run_local_demo.sh backend    start the API on http://127.0.0.1:8001   (terminal 1, Ctrl+C to stop)
 #   bash backend/scripts/run_local_demo.sh frontend   start the website on http://localhost:3000 (terminal 2, Ctrl+C to stop)
 #   bash backend/scripts/run_local_demo.sh cleanup [--apply]   list (dry run) / remove every record of the demo batch
@@ -76,7 +77,7 @@ print("featured section  :", db.merch_sections.count_documents({"kind": "feature
 b = db.demo_batches.find_one({}, {"_id": 0, "id": 1, "created_at": 1})
 print("demo batch        :", b)
 EOF
-    ;;
+    echo; cd "$BACKEND" && "$PY" scripts/demo_verify_finance.py ;;
   backend)
     need_mongo
     port_free "$API_PORT" || { echo "Port $API_PORT is already in use, so the website would talk to that program instead of the demo API."

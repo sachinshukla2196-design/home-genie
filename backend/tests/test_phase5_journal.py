@@ -291,3 +291,42 @@ def test_the_dashboard_posts_pending_records_first_so_a_lagging_journal_is_not_r
     again = c.get("/api/admin/finance/dashboard", headers=_hdr("fin1")).json()
     assert again["sync"]["posted"] == 0                                          # idempotent: nothing posted twice
     assert c.get("/api/admin/finance/dashboard", headers=_hdr("support")).status_code == 403
+
+
+def test_money_left_in_clearing_is_explained_per_order_or_reported(c):
+    """Demo correction: 'no unexplained differences'. A paid order the vendor rejects leaves the money in clearing until finance
+    refunds it: the open refund case explains it. Clearing money with no open refund case is a reconciliation issue."""
+    o = _order(c, "cust", qty=1)
+    _pay(c, o)
+    r = c.post(f"/api/vendor/orders/{o['id']}/fulfilment", headers=_hdr("vowner"), json={"status": "rejected", "note": "Item damaged at our warehouse"})
+    assert r.status_code == 200, r.text
+    d = c.get("/api/admin/finance/dashboard", headers=_hdr("fin1")).json()
+    rows = {x["order_id"]: x for x in d["reconciliation"]["clearing_explained"]}
+    assert o["id"] in rows and rows[o["id"]]["reason"] == "owed_to_customer_refund_case_open"
+    paid = _run(c, lambda: db.orders.find_one({"id": o["id"]}, {"_id": 0, "total_paise": 1}))["total_paise"]
+    assert rows[o["id"]]["balance_paise"] == paid > 0                           # the whole payment is held for the customer
+    assert d["reconciliation"]["ok"] is True
+    x = c.get("/api/admin/finance/dashboard/export?format=xlsx", headers=_hdr("fin1"))
+    assert x.status_code == 200
+    # an amount in clearing that no open refund case explains is reported, never hidden
+    _run(c, lambda: J.post("test:ghost-collection", "customer_collection", [J.dr("cash:gateway", 500), J.cr("clearing:orders", 500, "ghost-order")],
+                           {"type": "test"}))
+    rec = _run(c, J.reconcile)
+    assert rec["ok"] is False and any(i["check"] == "clearing_unexplained" and i["order_id"] == "ghost-order" for i in rec["issues"])
+
+
+def test_vendor_ledger_commission_rows_show_the_order_number_and_can_be_filtered(c):
+    """Phase 5 demo finding: platform-commission rows showed an internal id fragment instead of the order number."""
+    import ledger as L
+    o = _order(c, "cust", qty=1)
+    _pay(c, o)
+    vid = _run(c, lambda: db.vendors.find_one({"user_id": S["vowner"]["id"]}, {"_id": 0, "id": 1}))["id"]
+    _run(c, lambda: L.post_entry(vid, "COMMISSION", -1050, f"test-commission:{o['id']}", order_id=o["id"]))   # no order number stored
+    _run(c, J.sync)                                                              # keep the journal in step for the later tests
+    r = c.get("/api/vendor/finance/ledger?type=COMMISSION&page_size=100", headers=_hdr("vowner"))
+    assert r.status_code == 200, r.text
+    rows = [x for x in r.json()["items"] if x.get("order_id")]
+    assert rows and all(x["type"] == "COMMISSION" for x in rows)
+    nums = {o["id"]: o["order_number"] for o in _run(c, lambda: db.orders.find({}, {"_id": 0, "id": 1, "order_number": 1}).to_list(500))}
+    assert all((x.get("meta") or {}).get("order_number") == nums[x["order_id"]] for x in rows)
+    assert c.get("/api/vendor/finance/ledger?type=COMMISSION", headers=_hdr("vother")).json()["items"] == []   # own vendor only

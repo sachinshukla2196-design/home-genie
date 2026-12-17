@@ -34,8 +34,9 @@ export function dashboardGroups(d) {
     ["Admin income", [["Vendor commission", ai.vendor_commission_paise], ["COD fee", ai.cod_fee_paise], ["Total", ai.total_paise]]],
     ["HomeGenies", [["10% sharing commission (net)", hg.link_commission_net_paise], ["30% personal purchase benefit (net)", hg.purchase_benefit_net_paise],
       ["Reversed", hg.reversed_paise], ["Released", hg.released_paise], ["Pending at end", hg.pending_at_end_paise],
-      ["Held for withdrawals at end", hg.held_for_withdrawal_at_end_paise], ["Available at end", hg.available_at_end_paise],
-      ["Withdrawals paid", hg.withdrawals_paid_paise], ["Payouts failed (returned)", hg.withdrawals_failed_paise],
+      ["Held for open withdrawal and reward requests", hg.held_for_withdrawal_at_end_paise], ["Available at end", hg.available_at_end_paise],
+      ["Withdrawals sent to the bank", hg.withdrawals_paid_paise], ["Returned by the bank (payout failed)", hg.withdrawals_failed_paise],
+      ["Withdrawals paid (net)", hg.withdrawals_paid_paise - hg.withdrawals_failed_paise],
       ["Manual credits", hg.manual_credits_paise], ["Legacy commission (net)", hg.legacy_commission_net_paise]]],
     ["Result", [["Revenue", pr.revenue_paise], ["Expenses", pr.expenses_paise], ["Profit / (loss)", pr.net_paise],
       ["Collection-agent expenses", d.collection_agent_expenses_paise]]],
@@ -114,6 +115,19 @@ export default function AdminFinanceDashboard() {
               </SectionCard>
             ))}
           </div>
+          {(d.reconciliation.clearing_explained || []).length > 0 && (
+            <SectionCard title="Collected money not yet allocated — explained">
+              <p className="mb-2 text-xs text-muted2">Paid by the customer, not owed to a vendor, not yet refunded. Each order has an open refund case, so this money is owed back to the customer.</p>
+              <dl className="space-y-1.5 text-sm" data-testid="fd-clearing">
+                {d.reconciliation.clearing_explained.map((r) => (
+                  <div key={r.order_id} className="flex items-baseline justify-between gap-3" data-testid={`fd-clearing-${r.order_number || r.order_id}`}>
+                    <dt className="text-muted2">Order {r.order_number || r.order_id} — refund case {(r.refund_cases || []).map((c) => c.status.replace(/_/g, " ")).join(", ")}</dt>
+                    <dd className="font-medium tabular-nums text-ink">{inr(r.balance_paise)}</dd>
+                  </div>
+                ))}
+              </dl>
+            </SectionCard>
+          )}
           <p className="text-xs text-muted2">{d.collection_agent_note}</p>
         </>
       )}

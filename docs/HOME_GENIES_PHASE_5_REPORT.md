@@ -255,9 +255,11 @@ were stopped.
 8. **Settings mismatch.** The admin "Bronze badge — monthly sales" settings differ from the brief's Bronze rule (₹1,00,000 in
    six months). Bronze and Make My Shop are still not built.
 
-## 8. Uncommitted status
-All Phase 4 and Phase 5 changes are uncommitted on branch `programme-03-payments-finance`. Nothing was pushed, merged,
-deployed or published.
+## 8. Commit status
+- Phases 4 and 5 (as first reported) were committed as `4d59641` and pushed to `main` on your instruction ("push on main",
+  2026-12-16).
+- Everything from the demo correction (§10) is **uncommitted** in the working tree. Nothing has been pushed, merged or
+  deployed since.
 
 ## 9. Decisions needing your approval
 | # | Question | What is implemented now |
@@ -277,3 +279,173 @@ deployed or published.
 | D-P5-13 | Bronze settings | Replace the "monthly sales" Bronze settings with the brief's rule when Bronze is built? |
 
 **Still open from Phase 4 (not yet confirmed):** D-P4-01 to D-P4-10 (see `HOME_GENIES_PHASE_4_REPORT.md` §8).
+
+
+## 10. Demo acceptance (correction of 2026-12-17: demo data is mandatory)
+
+### 10a. Audit of the demo environment before the correction
+The seed (`run_local_demo.sh seed`) already rebuilt the dedicated demo database through the real workflows. It covered:
+- 4 admin roles;
+- 5 vendors in different states, and 5 vendor staff roles;
+- the 32-product demo catalogue across the four pillars, plus vendors' own products, with variants and stock;
+- online and COD orders in every fulfilment state;
+- returns, vendor rejections, refunds;
+- sharing scenarios;
+- campaigns and rewards.
+
+**Missing for Phase 5:**
+- an exact ₹2,500 → ₹750 case;
+- pending versus released for both the 30 % and the 10 % on one HomeGenie;
+- failed, rejected and approved withdrawals;
+- a current compliance suspension;
+- a current purchase suspension;
+- an approved but not yet qualified HomeGenie;
+- manual credits and vendor adjustments needing Super Admin approval;
+- a reconciled journal at the end of the seed;
+- a written list of every demo login.
+
+### 10b. Demo records added (all through the real API workflows; all labelled demo)
+- **Product:**
+  - Mysore Silk Saree — Classic Zari Border (Kanchi Silk House);
+  - ₹2,625 incl. 5 % GST = ₹2,500.00 excl. GST.
+- **HomeGenies:**
+  - Sneha Kapoor — ₹750 benefit released, ₹250 commission released, ₹250 pending, ₹100 manual credit, four withdrawals;
+  - Kavya Reddy — ₹750 released, then compliance-suspended with reason and evidence;
+  - Nisha Bansal — ₹750 pending;
+  - Ritu Malhotra — qualifying purchase refunded, purchase-suspended;
+  - Swati Joshi — approved, not qualified.
+- **Customers:**
+  - Vikram Singh — Sneha's link, released;
+  - Pallavi Deshmukh — Sneha's link, pending.
+- **Withdrawals (Sneha):**
+  - ₹400 paid, then *payout failed* (bank returned it) and returned once;
+  - ₹200 *rejected* with a reason;
+  - ₹300 *paid*;
+  - ₹150 approved by Finance.
+- **Manual money (all with evidence):**
+  - ₹100 credit to Sneha, approved by the Super Admin;
+  - ₹75 credit to Nisha, requested by Finance;
+  - +₹250 adjustment to Kanchi Silk, approved by the Super Admin;
+  - −₹120 adjustment to Ghar Essentials, requested by Finance.
+- **End of seed:** the release job posts everything to the journal, and the seed **fails** unless reconciliation is clean.
+- **Repeatable:** `seed` rebuilds from empty, so there are no duplicates. `verify` checks every figure read-only
+  (`backend/scripts/demo_verify_finance.py`).
+- **Logins and guide:** every login and role, and where to look, are in `docs/DEMO_ENVIRONMENT.md`.
+
+### 10c. Browser demonstration
+This ran on the built app against the demo API, logging in through the browser as each role, with database checks after
+each step.
+
+**Walkthrough: 38/40 on the first run.**
+- The 2 failures were labelling/check issues, which led to fixes 1 and the check change below.
+- Follow-up after the fixes: **9/9**.
+
+**Shown from every affected dashboard:**
+- **Sneha:**
+  - dashboard benefit: 750 released;
+  - commission: 250 pending + 250 released;
+  - earnings tab;
+  - wallet: ₹650 available / ₹400 pending;
+  - withdrawals with the failed and rejected reasons, also in Hindi;
+  - statement PDF and Excel (the Excel contains 750.00, 250.00 and 400.00).
+- **Nisha:** 750 pending.
+- **Ritu:** purchase pause, on Withdraw and on the dashboard.
+- **Swati:** "approved, waiting for a qualifying purchase of ₹2,500 excl. GST".
+- **Kavya:**
+  - compliance pause on Withdraw;
+  - reward redemption refused, and no redemption created;
+  - after fix 2, the pause is stated up front in English and Hindi.
+- **Admin:**
+  - Kavya's suspension history with reason and evidence;
+  - Ritu's "Purchase hold".
+- **Accounts Admin:**
+  - withdrawals list;
+  - pending approvals with evidence;
+  - **no approve button on her own requests** ("You requested this").
+- **Super Admin, live; these results stay in the demo:**
+  - approved the ₹75 credit: Nisha +₹75, one ledger row;
+  - approved the −₹120 adjustment: one Ghar Essentials ledger row;
+  - paid Sneha's ₹150 withdrawal: approver ≠ payer;
+  - Sneha then sees it paid. Wallet: ₹650 available, ₹250 pending, ₹450 withdrawn.
+- **Vendors:**
+  - Kanchi Silk and Ghar Essentials ledgers show sales, commission, adjustments and the settlement;
+  - the paid ₹500 settlement;
+  - statement PDF and Excel.
+- **Financial dashboard:**
+  - reconciled (153 entries);
+  - the 30 % (₹6,191.43), 10 % (₹3,516.01), collections (₹74,541.00) and net withdrawals (₹500.00) each **equal the sum of
+    the database records**;
+  - money still in clearing explained per order (ORD000017, ₹1,199.00, open refund case);
+  - PDF and Excel;
+  - Support Admin sees no figures.
+
+**Check change:** the "console error" in the first run was the server's intended 403 refusing Kavya's redemption. It was
+the only 403 in the API log.
+
+**Screenshots:** `/tmp/claude-1000/s/541422127344/scratchpad/demo/` (temporary folder):
+- `A1–A5` Sneha
+- `B1–B4` Nisha, Ritu, Swati
+- `C1–C4`, `C2b` Kavya and Admin
+- `D1–D2` Finance
+- `E1–E4` Super Admin and the results
+- `F1–F3` vendors
+- `G1–G2` dashboard
+
+**Final check after all fixes:** 7/7.
+- Vendor ledger in English and Hindi: commission label shown; all 18 commission rows show their order number.
+- Dashboard: "held" label; still reconciled; no console errors.
+
+**Tests after the correction:**
+
+| Check | Result |
+|---|---|
+| Full backend regression | 97/98 suites, 2,118 tests |
+| `test_phase5_journal` | 13 passed |
+| `test_phase5_withdrawals_compliance` | 7 passed |
+| `test_demo_catalogue` | 5 passed |
+| Frontend Jest | 20 suites, 119 tests |
+| Production build | OK |
+| ESLint (changed files) | clean |
+
+The one regression failure is `test_stock_reservation::test_overdue_online_order_is_cancelled_and_stock_restored_exactly_once`:
+- a two-thread race test of the order-expiry sweep, which this work does not touch;
+- it failed once, while memory was low;
+- it passed 6 times in a row when rerun alone.
+
+It is reported as intermittent, not fixed.
+
+### 10d. Problems the demonstration found, and fixed
+1. **Dashboard: "Withdrawals paid ₹900" was gross.** It included a ₹400 payout the bank returned. It now shows "sent to the
+   bank" ₹900, "returned by the bank" ₹400 and "paid (net)" ₹500, which equals the paid requests (unit-tested).
+2. **Kavya's Rewards page offered "Request this reward" while she was suspended** and refused only after she tried. The
+   catalogue now reports the pause and its kind (never the internal reason). The page states it up front and hides the
+   button. Tested in the backend and frontend, and in the browser in both languages.
+3. **"Held for withdrawals ₹200" was misleading:** ₹100 is a withdrawal and ₹100 is points set aside for a reward request.
+   It is renamed "Held for open withdrawal and reward requests".
+4. **Vendor ledger (existing before this work):**
+   - platform-commission rows showed the raw key "vx.led.COMMISSION" and an internal id fragment instead of the order number;
+   - fixed: label in English and Hindi, a filter option, and order numbers filled in when the ledger is listed (tested).
+5. **Money still in clearing had no explanation.** Reconciliation now explains each order, or reports it as
+   `clearing_unexplained` (tested).
+
+### 10e. Database verification (`run_local_demo.sh verify`, after the walkthrough)
+"RESULT: all figures as expected". The checks:
+- Sneha's order: ₹2,500.00 excl. / ₹2,625.00 incl. GST;
+- one ₹750 benefit;
+- the ₹250 commissions;
+- Sneha's balances;
+- Nisha's and Kavya's benefits;
+- every withdrawal state, and that the failed payout was returned once;
+- approver ≠ payer;
+- both suspensions, Ritu's reversal, Swati not qualified;
+- evidence and Super Admin checkers;
+- the adjustment and settlement ledger rows;
+- the journal balance.
+
+### 10f. Still not demonstrable
+- **Admin roles:** Operations and Vendor Manager do not exist in the app.
+- **Not built:**
+  - COD collection agents, deposits and three-way reconciliation (D-P5-11);
+  - Bronze progress (the existing monthly-badge setting conflicts with the brief, D-P5-13);
+  - Make My Shop.
+- **Not seeded yet:** partial cancellation and product replacement.
